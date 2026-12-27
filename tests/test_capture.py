@@ -117,3 +117,9 @@ def test_video_file(ocr, tmp_path, store, frames):
     s = Session(ocr, store, Video(path), "video")
     assert s.done.wait(60) and s.error == ""
     assert [(a["lot"], a["win_price"]) for a in store.auctions(s.sid)[::-1]] == [("558", 600), ("559", None)]
+
+
+def test_old_saved_photo_area_is_replaced_but_a_chosen_one_is_kept():
+    from livescan import layout
+    assert layout.merged_regions({"product": [0.0, 0.2, 1.0, 0.63]})["product"] == layout.REGIONS["product"]
+    assert layout.merged_regions({"product": [0.1, 0.3, 0.9, 0.7]})["product"] == (0.1, 0.3, 0.9, 0.7)

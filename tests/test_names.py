@@ -108,3 +108,32 @@ def test_half_covered_signs_are_ignored(frames, ocr):
 def test_mends_a_missing_letter_only_in_product_words():
     assert names._known("squshy") == "squishy" and names._known("lushie") == "lushie" and names._known("squishy") == "squishy"
     assert names._known("plush") == "plush" and names._known("needo") in ("needo", "needoh") and names._known("lotus") == "lotus"
+
+
+def test_chat_over_the_photo_is_not_a_product_name():
+    row = lambda text, x0, y, x1: (text, .99, x0, y, x1, y + 26)
+    boxes = [row("Slushie", 250, 500, 420), row("viewer", 74, 800, 160), row("joined", 220, 802, 300),
+             row("jumbo cube please", 74, 850, 330), row("Peach mochi", 330, 760, 560)]
+    assert photos.chat_rows(boxes, 707, 1014) == {1, 2, 3}
+    assert photos.chat_rows(boxes, 707, 660) == set()                 # older photos have no chat in them
+
+
+def test_spots_cover_the_whole_picture():
+    for tall in (.5, .93, 1.43):
+        spots = photos.grid(tall)
+        assert all(x >= 0 and y >= 0 and x + s <= 1.001 and y + s <= tall + .001 for x, y, s in spots)
+        for px in (.05, .5, .95):
+            for py in (.05, .5, .95):
+                assert any(x <= px <= x + s and y <= py * tall <= y + s for x, y, s in spots)
+
+
+@pytest.mark.skipif(not photos.MODEL.exists(), reason="photo matcher not downloaded")
+@pytest.mark.parametrize("middle", [400, 780])
+def test_finds_the_item_wherever_the_seller_holds_it(frames, middle):
+    item = cv2.resize(frames[3][540:1010], None, fx=.62, fy=.62)
+    h, w = item.shape[:2]
+    scene = np.full((1014, 707, 3), 30, np.uint8)
+    scene[middle - h // 2:middle - h // 2 + h, 120:120 + w] = item
+    crop = photos.Matcher().look(scene)[2]
+    part = item[h // 4:-h // 4, w // 4:-w // 4]                         # the middle of the item is in the photo
+    assert cv2.matchTemplate(crop, part, cv2.TM_CCOEFF_NORMED).max() > .95

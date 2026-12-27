@@ -45,9 +45,9 @@ def jpg(img, width=None, quality=85):
 
 
 def sharpness(img):
-    """How crisp the middle of the picture is, where the item is held. Moving or blurred items score low."""
+    """How crisp the picture is where items are held. Moving or blurred items score low."""
     h, w = img.shape[:2]
-    mid = cv2.cvtColor(img[int(h * .35):, int(w * .15):int(w * .85)], cv2.COLOR_BGR2GRAY)
+    mid = cv2.cvtColor(img[int(h * .3):, int(w * .15):int(w * .85)], cv2.COLOR_BGR2GRAY)
     if min(mid.shape) < 20:
         return 0.0
     mid = cv2.resize(mid, (200, max(1, round(200 * mid.shape[0] / mid.shape[1]))), interpolation=cv2.INTER_AREA)

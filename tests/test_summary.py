@@ -119,10 +119,10 @@ def test_old_database_is_upgraded(tmp_path):
 
 @pytest.mark.skipif(not photos.MODEL.exists(), reason="photo matcher not downloaded")
 def test_real_photos_pick_product_over_shelf_and_group(store, frames):
-    crop = lambda f: cv2.resize(f[307:968], (480, 449), interpolation=cv2.INTER_AREA)
-    shelf = np.zeros((449, 480, 3), np.uint8)                   # rows of small boxes, like lot 168's photo
+    crop = lambda f: cv2.resize(f[215:1229], (480, 688), interpolation=cv2.INTER_AREA)
+    shelf = np.zeros((688, 480, 3), np.uint8)                   # rows of small boxes, like lot 168's photo
     rng = np.random.default_rng(3)
-    for y in range(0, 449, 56):
+    for y in range(0, 688, 56):
         for x in range(0, 480, 40):
             cv2.rectangle(shelf, (x + 2, y + 6), (x + 36, y + 48), rng.integers(60, 255, 3).tolist(), -1)
     sid = store.start("live", "x")
@@ -135,8 +135,9 @@ def test_real_photos_pick_product_over_shelf_and_group(store, frames):
             store.save_image(sid, n, f"shot{k}", enc(crop(f)))
         store.save_image(sid, n, "product", enc(shelf))          # last frame before the banner shows only the shelf
     matcher = photos.Matcher()
+    usual = photos.usual_spots(matcher, store, sid)
     for n in (1, 2, 3):
-        photos.analyse(matcher, store, sid, n)
+        photos.analyse(matcher, store, sid, n, usual=usual)
     assert all("shot" in r["source"] for r in store.q("SELECT source FROM photos"))
     store.end(sid, 90, "complete")
     ph = store.q("SELECT seq,vec FROM photos ORDER BY seq")

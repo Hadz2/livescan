@@ -3,6 +3,11 @@
 **0.2.0.** Milestone 1 runs on the Windows laptop. First real LIVE (Monitor 1, about 2 minutes): 3 confirmed wins and 1
 "needs review", and all 4 prices match their saved banners. Whether any win was missed is not known: no tally was kept.
 
+**0.9.2** finds where each seller holds items. Photos now cover the whole scene down to the bid card (it stopped at 63% of
+the screen, which cut off items shown at table height). `photos.usual_spots` learns the usual spot per live, `Matcher.look`
+zooms in there, and `chat_rows` keeps chat out of the printed names. Scans made before this can't get the missing part back.
+Checked on five real screenshots and made-up scenes, not yet on a second real seller.
+
 **0.9.0** updates itself from its public GitHub page (`update.py`: `newer`, `fetch`, `rollback`). To release: raise
 `__version__`, run the tests, push to `main`. Laptops check on opening and every 10 minutes, test the download, then restart
 when idle. Never push screenshots, scans, seller names or the build brief. Rehearsed on Linux against a pretend GitHub,

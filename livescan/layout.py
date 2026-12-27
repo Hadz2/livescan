@@ -11,7 +11,7 @@ ASPECT = W / H
 # Fractions of the phone screen: left, top, right, bottom.
 REGIONS = {
     "phone": (0, 0, 1, 1),
-    "product": (0.0, 0.20, 1.0, 0.63),
+    "product": (0.0, 0.14, 1.0, 0.80),      # the whole scene; photos.py finds where this seller holds items
     "comments": (0.02, 0.63, 0.97, 0.80),
     "viewers": (0.818, 0.070, 0.902, 0.098),
     "buyers": (0.02, 0.634, 0.79, 0.669),
@@ -22,12 +22,15 @@ REGIONS = {
     "shipping": (0.045, 0.853, 0.40, 0.873),
     "winner": (0.215, 0.838, 0.89, 0.890),
 }
+OLD_PRODUCT = [0.0, 0.20, 1.0, 0.63]       # the default up to 0.9.1, saved with older calibrations
 EDITABLE = ("product", "comments", "viewers", "card")
 
 
 def merged_regions(custom=None):
     out = dict(REGIONS)
     for k, v in (custom or {}).items():
+        if k == "product" and np.allclose(v, OLD_PRODUCT, atol=.002):
+            continue
         if k in EDITABLE and len(v) == 4 and 0 <= v[0] < v[2] <= 1 and 0 <= v[1] < v[3] <= 1:
             out[k] = tuple(float(x) for x in v)
     return out
