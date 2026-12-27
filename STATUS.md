@@ -1,0 +1,97 @@
+# Status
+
+**0.2.0.** Milestone 1 runs on the Windows laptop. First real LIVE (Monitor 1, about 2 minutes): 3 confirmed wins and 1
+"needs review", and all 4 prices match their saved banners. Whether any win was missed is not known: no tally was kept.
+
+**0.9.0** updates itself from its public GitHub page (`update.py`: `newer`, `fetch`, `rollback`). To release: raise
+`__version__`, run the tests, push to `main`. Laptops check on opening and every 10 minutes, test the download, then restart
+when idle. Never push screenshots, scans, seller names or the build brief. Rehearsed on Linux against a pretend GitHub,
+including a broken release that rolled back. Not yet tested on Windows.
+
+**0.8.0** names products and takes clearer pictures. `listen.py` is a separate low-priority process that turns the PC's
+sound into text during a live scan (words only, no audio saved, table `speech`). `names.py` suggests names from that and
+from text read off the item (table `looks`), shown as "(check)" until the user accepts one. Photos: sharpest frame of each
+second in native pixels, cropped to what differs from the scan's fixed background. Old scans are studied again once.
+`summary.json` has `lots_said`: what the host said per lot, plus `heard` and `printed`. Listening was tested on Linux with a
+synthetic voice and a virtual speaker, not on Windows or with a real host.
+
+**0.7.0** adds `data/reports/all-scans.json` (`insights.py`: best times, bid drivers, buyer habits, seller playbooks, chat by
+product), a Best times table, and hands-free updates (`workcopy` and `deploy`, see CLAUDE.md). Update and restart were
+rehearsed on Linux only. The insight maths was checked on synthetic scans, not real ones.
+
+**0.6.0** adds the tabbed layout, dark mode, a sold-photo strip, a beep when the phone drops, automatic reports, and
+treats a scan restarted within 30 minutes on the same seller as one LIVE when counting buyers.
+
+## If the user asks you to check a scan
+
+Read `data/reports/scan-<id>/` (highest id is newest). It is written a few seconds after a scan ends, while LiveScan is
+open. `summary.json` has everything, `lots.csv` every lot, `summary.html` is for the user. Photos are in
+`data/evidence/<id>/`. Do not edit `data/livescan.db`. Then tell the user in plain words: what sold best, prices, repeat
+buyers, requests, and pauses. Look for gaps in lot numbers (possible missed sales) and compare a few prices with the
+`-banner.jpg` pictures. Sample sizes matter: say so when there are few wins. Use plain words.
+
+**0.5.0** adds buyers: repeat wins, bidders per product, free-shipping break-even (`buyers.py`). All derived from readings
+that were already saved, so old scans work. Name matching was only checked on 5 real names plus synthetic lots.
+
+**0.4.0** updates itself from a zip in Downloads (`update.py`), tested on Linux only.
+
+**0.3.0** adds seller comparison (also per product), own LIVEs with estimated profit, editable sellers and chat words,
+trending chat words, a desktop icon, and a check that stops a second copy opening. It also fixes the summary staying on
+"Studying photos" after Stop. The 0.2 to 0.3 update was rehearsed on a copy with saved scans. Not yet on the laptop.
+
+Added in 0.2: up to 6 photos per lot with the clearest chosen, lookalike grouping (local CLIP model), LIVE summary with
+buy / watch / skip lists, chat questions by type, cost ceiling, all-scan totals, and better duplicate-message handling.
+
+## Tested (Linux container, 4 cores, Python 3.11)
+
+| Check | Result |
+|---|---|
+| Five real frames at native size, black sidebars, 332x721 on 1024x768, 448x973 on 1920x1080 with bright second window | Pass: one $6 win (558), 559 unresolved |
+| Viewers 125, 120, 118, 119 and one coconut oil request at all four layouts | Pass |
+| Buyers 5,122 | Pass at three layouts. Reported unknown at 332 px |
+| Wrong crop, blank, frozen, covered, resized: warned within 12 s, counted nothing meanwhile | Pass |
+| Same price on two lots, repeated banner, timer reset, listing switch, lot reset, $35 to $355, weak banner, crash recovery, missing shipping, overlapping chat | Pass (synthetic) |
+| Video file input | Pass on a clip made from the frames |
+| Threaded capture of a virtual 1920x1080 desktop | 4 pictures/sec, 0 skipped, about 150 ms per card |
+| Dashboard replay, labels, CSV | Pass in Chromium |
+| Windows packages exist for every pinned dependency, 3.11 and 3.12 | Pass |
+
+OCR: RapidOCR was 30/30 on exact card prices and viewers. Tesseract misread several of the same crops ($1 as $11,
+125 as 425). This was not measured on the laptop. `check-pc.bat` does that.
+
+## Not tested
+
+- Picking the AirServer window directly, DPI scaling and the covered-window check
+- Accuracy over many lots. Lookalike grouping on a real LIVE: the 0.85 cutoff comes from only 5 real frames
+  (same item 0.87-0.91, different 0.69-0.78) and the same box from two angles scored 0.78, so it will miss some
+- A real no-sale banner, showcase card or "LIVE ended" screen: none were supplied, so their wording is a guess
+- The desktop icon script (`desktop-icon.ps1`) and the second-copy check on Windows
+- Trending words on a real busy chat. The host's own broadcast screen: only the viewer screen is supported
+- Phones that are not 19.5:9 (iPhone SE). Runs longer than a minute
+
+## Design notes for the next session
+
+- `layout.py` finds the phone from the white 4:1 card. `readers.py` reads. `auction.py` decides events.
+  `health.py` decides trust. `pipeline.py` joins them. `runner.py`, `server.py` and `static/` are the app.
+- Words are split by pixel gaps because OCR drops spaces ("#558 7-" became "5587").
+- The buyers bag icon was read as a leading 1 (15122), so that number is re-read from a fixed left edge.
+- Readings taken before the feed is trusted are held, then recorded once it is ready.
+- `words.py` splits run-together chat. Every chat message is saved without account names (kind `chat` if it asks for
+  nothing). Changing the word list re-tags saved messages and never edits their text.
+- Edits are stored in `edits`. Raw readings are never changed.
+- `failed.csv` is imported as a `capture_failure` session with no sales.
+
+## Checklist
+
+- [x] M1 replay, video and screen inputs, phone finder, editable overlays, health, state machine, storage, dashboard, tests
+- [x] M1 on the laptop: setup.bat and a short real LIVE
+- [ ] M1 10-minute scan checked against a hand tally
+- [x] M1 editing sellers in the dashboard
+- [ ] M1 editing categories
+- [ ] M2 competitor research (started: grouping, naming, requests, question types, trending words, seller comparison)
+- [ ] M3 dashboard reports and economics (started: summary, saved page, cost ceiling)
+- [ ] M4 long runs and sourcing
+
+## Next action
+
+10-minute scan with a hand tally of every winner. Compare, then tune the lookalike cutoff on those photos.
