@@ -30,8 +30,9 @@ def test_five_frames(name, ocr, store, frames):
     if name != "small_332":                 # digits too small there: unknown is the right answer
         assert values(store, sid, "buyers_cumulative") == [5122]
     chat = store.q("SELECT * FROM requests WHERE session_id=? ORDER BY id", (sid,))
-    asks = [r for r in chat if r["kind"] != "chat"]
+    asks = [r for r in chat if r["kind"] in ("request", "restock", "alternative")]
     # Everyday chat is saved for trending words. Usernames, rank badges and TikTok's own ads are not.
-    assert {r["words"] for r in chat if r["kind"] == "chat"} <= {"what was the green"}, chat
+    assert {r["words"] for r in chat if r not in asks} <= {"what was the green"}, chat
+    assert {r["kind"] for r in chat if r not in asks} <= {"question"}
     assert [r["keywords"] for r in asks] == ["coconut oil"]      # same line on two frames is one request
     assert p.health.state == "ready"

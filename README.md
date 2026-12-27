@@ -83,7 +83,9 @@ drag a new one around the phone in the preview.
 ## What the results mean
 
 - **Confirmed win**: a readable "Winning bid $" banner. It is not proof the buyer paid.
-- **Needs review**: something was uncertain. The reason is shown. Use the buttons to settle it.
+- **Probable sale**: a sale was seen but the price or lot is unsure. It is not in any total until you confirm it.
+- **No clear result**: no readable banner. The reason is shown. Use the buttons to settle it.
+- **Scan check** (Summary): how much was caught and how sure each part is. That is coverage, not tested accuracy.
 - **Unknown** or a dash: not readable. It never means zero.
 
 The phone must stay visible. LiveScan reads that part of the screen, so a window on top of it hides it.
@@ -103,3 +105,8 @@ The phone must stay visible. LiveScan reads that part of the screen, so a window
 LiveScan checks its GitHub page when it opens and every 10 minutes. It downloads a newer version, tests it on this PC, saves
 a copy of the scans and restarts, never during a scan. If the new version doesn't open, the old one comes back. Turn it off
 under Settings. Anyone who can change the GitHub page can change the app, so keep two-step sign-in on for that account.
+
+## Long scans
+
+LiveScan keeps the PC awake only while a scan runs. It can't stop a closed lid, so leave the laptop open and plugged in. It warns
+you when space runs low and keeps spare copies of your results (Settings, Storage). It never deletes scans or pictures.

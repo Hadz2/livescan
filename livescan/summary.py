@@ -1,17 +1,21 @@
 """Plain-English summary of one LIVE or of every scan. Everything here is counted from saved readings."""
 import base64
 import html
+import re
 import statistics as st
 
 import numpy as np
 
-from . import buyers, names, words
+from . import accuracy, buyers, names, words
 from .readers import money
 
 ALIKE = 0.85          # same squishy scored 0.87-0.91 in real frames, different ones 0.69-0.78
 ALIKE_CENTRED = 0.50  # with enough lots, ignore what every photo of this seller has in common
+WANTS = ("request", "restock")                          # the only messages that count as someone wanting a product
 KIND_NAMES = {"restock": "Asking for a restock or more", "price": "About price", "quality": "Problems or quality",
-              "shipping": "About shipping"}
+              "shipping": "About shipping", "unwanted": "What people said they don't want", "alternative": "Asking for something different",
+              "question": "Other questions"}
+SET_ASIDE = ("rejected", "duplicate", "giveaway")        # never part of sales, products or buyers
 
 
 def _similar(lots):
@@ -93,9 +97,54 @@ def load(store, sids):
             lots.append(a)
         viewers += [int(r["value"]) for r in store.q(
             "SELECT value FROM readings WHERE session_id=? AND field='viewers' AND status='ok'", (sid,))]
-        asks += store.q("SELECT session_id,offset,text,keywords,kind,words FROM requests WHERE session_id=? ORDER BY id", (sid,))
-    return {"lots": [a for a in lots if a["outcome"] != "rejected"], "watched": max(0.0, minutes - gaps), "gaps": gaps,
+        asks += store.q("SELECT session_id,offset,text,keywords,kind,words,avoid FROM requests WHERE session_id=? ORDER BY id", (sid,))
+    return {"lots": [a for a in lots if a["outcome"] not in SET_ASIDE], "aside": [a for a in lots if a["outcome"] in SET_ASIDE], "watched": max(0.0, minutes - gaps), "gaps": gaps,
             "viewers": viewers, "asks": asks}
+
+
+REASONS = [("next lot appeared", "The next lot started before a banner was seen"), ("auction card disappeared", "The card disappeared without a result"),
+           ("session stopped", "The scan ended during the auction"), ("app stopped", "LiveScan closed during the auction"),
+           ("capture interrupted", "The picture was lost during the auction"), ("countdown started over", "No bids seen, then the countdown started over"),
+           ("winning banner seen without", "The banner was seen but not its bidding"), ("could be a repeat", "It may be the sale before it, seen again"),
+           ("low-confidence", "The banner was hard to read"), ("only one reading", "The price was read only once"),
+           ("banner readings disagree", "The banner was read with different prices"), ("banner later read", "The banner was read with different prices"),
+           ("suspicious jump", "The price jumped far above the last bid"), ("winning price", "The price was below the last bid")]
+
+
+def quality(store, sids, data):
+    """How much of the LIVE was captured, and how sure each part is. This is coverage, not accuracy."""
+    lots, aside = data["lots"], data["aside"]
+    wins = [a for a in lots if a["outcome"] == "win"]
+    held = [a for a in lots if a["outcome"] not in ("win", "no_sale", "opening", "bidding", "close_pending")]
+    marks = ",".join("?" * len(sids))
+    extra = {r["field"]: r["n"] for r in store.q(
+        f"SELECT field,SUM(CAST(value AS REAL)) n FROM readings WHERE field='missed_frames' AND session_id IN ({marks}) GROUP BY field", tuple(sids))}
+    width = store.q(f"SELECT MIN(CAST(value AS INTEGER)) w FROM readings WHERE field='phone_width' AND session_id IN ({marks})", tuple(sids))[0]["w"]
+    why = {}
+    for a in held:
+        f = next((text for start, text in REASONS for x in a["flags"] if x.startswith(start)), "No clear result")
+        why[f] = why.get(f, 0) + 1
+    skipped = 0                    # numbers jumped over while the picture was fine or not. Sellers can skip some too
+    for sid in sids:
+        nums = [int(a["lot"]) for a in lots if a["sid"] == sid and a["lot"] and a["lot"].isdigit()]
+        for x, y in zip(nums, nums[1:]):
+            if 1 < y - x <= 20:
+                skipped += y - x - 1
+    total = data["watched"] + data["gaps"]
+    looked = [a for a in wins if a["reads"]]
+    of = lambda n, d: [n, d]
+    return {
+        "watched": round(data["watched"], 1), "length": round(total, 1), "missed_frames": int(extra["missed_frames"]) if "missed_frames" in extra else None,
+        "phone_width": width, "records": len(lots) + len(aside), "confirmed": len(wins), "probable": sum(a["outcome"] == "probable" for a in lots),
+        "unresolved": sum(a["outcome"] != "probable" for a in held), "unsold": sum(a["outcome"] == "no_sale" for a in lots),
+        "giveaway": sum(a["outcome"] == "giveaway" for a in aside), "duplicate": sum(a["outcome"] == "duplicate" for a in aside),
+        "invalid": sum(a["outcome"] == "rejected" for a in aside), "skipped_numbers": skipped,
+        "by_hand": sum(bool(a["reviewed"]) for a in wins),
+        "price_twice": of(sum(sum(r["price"] == a["win_price"] for r in a["reads"]) > 1 for a in looked), len(looked)),
+        "buyer": of(sum(bool(a["winner_tag"]) for a in wins), len(wins)), "buyer_doubt": sum("buyer" in a["doubts"] for a in wins),
+        "photo": of(sum(bool(a["photo"]) for a in wins), len(wins)), "product_doubt": sum("product" in a["doubts"] for a in wins),
+        "named": of(sum(bool(a["label"]) for a in wins), len(wins)), "lot_number": of(sum(bool(a["lot"]) for a in wins), len(wins)),
+        "why": sorted(why.items(), key=lambda w: -w[1]), "tested": accuracy.latest(store.root)}
 
 
 def build(store, sids, costs=None, title="", box=None):
@@ -128,21 +177,29 @@ def build(store, sids, costs=None, title="", box=None):
     # ---- what people asked for, by distinct message
     terms = {}
     for q in asks:
+        if q["kind"] not in WANTS:
+            continue
         for k in filter(None, (q["keywords"] or "").split("|")):
-            t = terms.setdefault(k, {"term": k, "count": 0, "examples": []})
+            t = terms.setdefault(k, {"term": k, "count": 0, "examples": [], "different": set()})
             t["count"] += 1
+            t["different"].add(re.sub(r"\W", "", q["text"]).lower())
             if len(t["examples"]) < 3:
                 t["examples"].append(q["text"])
     for t in terms.values():
+        t["different"] = len(t["different"])
         hit = [p for p in products if p["name"] and set(_words(t["term"])) <= set(_words(p["name"]))]
         t["sold_as"] = [p["name"] for p in hit]
         for p in hit:
             p["asked"] = p.get("asked", 0) + t["count"]
     terms = sorted(terms.values(), key=lambda t: -t["count"])
+    avoid = {}
+    for q in asks:
+        for k in filter(None, (q["avoid"] or "").split("|")):
+            avoid[k] = avoid.get(k, 0) + 1
     marks = ",".join("?" * len(sids))
     before = store.q(f"SELECT r.text,r.words FROM requests r JOIN sessions s ON s.id=r.session_id WHERE s.mode!='import' "
-                     f"AND r.words IS NOT NULL AND r.session_id NOT IN ({marks}) ORDER BY r.id DESC LIMIT 20000", tuple(sids))
-    trend = words.trending([q for q in asks if q["words"]], store.keywords(), before)
+                     f"AND r.words IS NOT NULL AND r.kind NOT IN ('notice','spam','unwanted') AND r.session_id NOT IN ({marks}) ORDER BY r.id DESC LIMIT 20000", tuple(sids))
+    trend = words.trending([q for q in asks if q["words"] and q["kind"] not in ("notice", "spam", "unwanted")], store.keywords(), before)
     other = [q["text"] for q in asks if q["kind"] == "request" and not q["keywords"]][-15:]
     kinds = {k: [q["text"] for q in asks if q["kind"] == k][-8:] for k in KIND_NAMES}
 
@@ -198,7 +255,7 @@ def build(store, sids, costs=None, title="", box=None):
     if any(not p["name"] for p in products):
         notes.append("Name your products to match them with what people ask for in chat.")
     if unclear:
-        notes.append(f"{len(unclear)} lot{'s' * (len(unclear) != 1)} had no clear result and {'are' if len(unclear) != 1 else 'is'} not counted.")
+        notes.append(f"{len(unclear)} lot{'s' * (len(unclear) != 1)} had no result clear enough to count. See Scan check for why.")
     notes.append("A win is the top bid, not proof of payment. Chat counts are messages with your keywords, not buyers.")
 
     lengths = [a["end_offset"] - a["first_offset"] for a in wins if a["end_offset"] and a["end_offset"] > a["first_offset"]]
@@ -221,7 +278,38 @@ def build(store, sids, costs=None, title="", box=None):
         "products": products[:60], "terms": terms, "trending": trend, "other_asks": other,
         "kinds": [{"name": KIND_NAMES[k], "lines": v} for k, v in kinds.items() if v],
         "buy": buy[:10], "watch": watch[:10], "skip": skip[::-1][:10], "missing": missing[:10],
-        "no_sale": len(no_sale), "at_start": len(at_start), "unclear": len(unclear), "costs": costs_out, "buyers": who}
+        "no_sale": len(no_sale), "at_start": len(at_start), "unclear": len(unclear), "costs": costs_out, "buyers": who,
+        "avoid": sorted(avoid.items(), key=lambda a: -a[1]), "quality": quality(store, sids, data)}
+
+
+def check_rows(q):
+    """The scan check as (what, value) lines, shared by the page and the saved summary."""
+    part = lambda p: f"{p[0]} of {p[1]}" if p[1] else "nothing to count yet"
+    rows = [("Time watched", f"{q['watched']:g} of {q['length']:g} minutes"),
+            ("Confirmed wins", str(q["confirmed"]) + (f" ({q['by_hand']} set by you)" if q["by_hand"] else "")),
+            ("Probable sales, not in any total", str(q["probable"])), ("No clear result", str(q["unresolved"])),
+            ("Didn't sell", str(q["unsold"]))]
+    rows += [(n, str(q[k])) for n, k in (("Giveaways", "giveaway"), ("Same sale read twice, left out", "duplicate"), ("Rejected by you", "invalid")) if q[k]]
+    if q["price_twice"][1]:
+        rows.append(("Price read at least twice", part(q["price_twice"])))
+    rows += [("Buyer name read", part(q["buyer"]) + (f", {q['buyer_doubt']} unsure" if q["buyer_doubt"] else "")),
+             ("Has a picture", part(q["photo"]) + (f", {q['product_doubt']} unsure" if q["product_doubt"] else "")),
+             ("Product named", part(q["named"])), ("Lot number read", part(q["lot_number"]))]
+    if q["skipped_numbers"]:
+        rows.append(("Lot numbers skipped", f"{q['skipped_numbers']}. The seller may have skipped them, or LiveScan missed them"))
+    if q["missed_frames"]:
+        rows.append(("Pictures skipped because the PC was busy", str(q["missed_frames"])))
+    if q["phone_width"] and q["phone_width"] < 400:
+        rows.append(("Phone size on screen", f"{q['phone_width']} dots wide. Make the AirServer window bigger for clearer product pictures"))
+    t = q["tested"]
+    if t:
+        m = t["measures"]
+        pc = lambda k: "unknown" if m[k]["value"] is None else f"{m[k]['value'] * 100:.0f}%"
+        rows.append(("Tested accuracy", f"{pc('precision')} of its wins were real, it found {pc('recall')} of sales, and {pc('exact_price')} of prices were exact. "
+                     f"Checked by hand on {t['sales']} sales"))
+    else:
+        rows.append(("Tested accuracy", "Not measured yet. That needs a recording and a list of what really sold"))
+    return rows
 
 
 def page(store, s):
@@ -255,6 +343,9 @@ def page(store, s):
         out.append("<h3>Other requests</h3><ul>" + "".join(f"<li>{e(x)}</li>" for x in s["other_asks"]) + "</ul>")
     for k in s["kinds"]:
         out.append(f"<h3>{e(k['name'])}</h3><ul>" + "".join(f"<li>{e(x)}</li>" for x in k["lines"]) + "</ul>")
+    if s["avoid"]:
+        out.append("<p>People said they don't want: " + e(", ".join(f"{k} ({n})" for k, n in s["avoid"])) + ".</p>")
+    out.append("<h2>Scan check</h2><table>" + "".join(f"<tr><td>{e(a)}<td>{e(b)}</tr>" for a, b in check_rows(s["quality"])) + "</table>")
     b = s["buyers"]
     out.append("<h2>Buyers</h2><ul>" + "".join(f"<li>{e(x)}</li>" for x in b["short"]) + '</ul><p class="note">'
                + "<br>".join(e(x) for x in b["notes"]) + "</p>")

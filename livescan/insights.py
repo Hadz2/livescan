@@ -242,7 +242,7 @@ def talk(scans, title):
                 if a["first_offset"] <= q["offset"] <= _end(a):
                     g["messages"] += 1
                     g["kinds"][q["kind"]] += 1
-                    if q["kind"] != "chat" and len(g["examples"]) < 6:
+                    if q["kind"] not in ("chat", "notice", "spam") and len(g["examples"]) < 6:
                         g["examples"].append(q["text"])
     return sorted(({"product": k, "messages": g["messages"], "messages_per_minute": round(g["messages"] / g["seconds"] * 60, 1),
                     "kinds": dict(g["kinds"]), "examples": g["examples"], "median": mid(g["prices"]), "wins": len(g["prices"])}

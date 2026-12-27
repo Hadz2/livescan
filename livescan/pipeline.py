@@ -21,6 +21,7 @@ from .store import now
 from .readers import KEYWORDS, Card, Reading, card_look, read_card, read_chat, read_viewers
 
 MAX_CARD_JOBS = 12
+BANNER_LOOKS, BANNER_EVERY = 4, 0.6       # read each banner a few times quickly, so one bad reading can be outvoted
 CARD_RECHECK, VIEWER_EVERY, CHAT_EVERY, DETECT_EVERY = 2.0, 5.0, 1.5, 1.0
 ENDED = re.compile(r"live\s*(has\s*)?ended|livevideoended|reconnecting|networkunstable|connectionlost", re.I)
 
@@ -82,6 +83,8 @@ class Pipeline:
         self.stats = {"captured": 0, "card_reads": 0, "missed": 0, "lag": 0.0, "ocr_ms": 0.0}
         self.times = deque(maxlen=60)
         store.gap(session_id, 0.0, "checking the feed")
+        self.banner_looks = 0
+        self.save_pictures = True          # turned off when the disk is almost full
         self.version = 0                   # bumps when the crop changes, so stale jobs are dropped
 
     # ---------------------------------------------------------------- capture side
@@ -124,7 +127,8 @@ class Pipeline:
             card = layout.region(canon, self.regions, "card")
             changed = self.prev_card is None or self.prev_card.shape != card.shape or \
                 int((cv2.absdiff(card, self.prev_card).max(axis=2) > 45).sum()) >= 14
-            if changed or t - self.due["card"] >= CARD_RECHECK:
+            every = BANNER_EVERY if 0 < self.banner_looks < BANNER_LOOKS else CARD_RECHECK
+            if changed or t - self.due["card"] >= every - 0.05:
                 self.prev_card, self.due["card"] = card.copy(), t
                 self._queue_card(canon, card, t)
             ready = self.health.state == "ready"
@@ -163,6 +167,7 @@ class Pipeline:
 
     def _queue_card(self, canon, card, t):
         banner = card_look(card) == "banner_like"
+        self.banner_looks = self.banner_looks + 1 if banner else 0
         product = None if banner else layout.region(canon, self.regions, "product").copy()
         if len(self.cards) >= MAX_CARD_JOBS:
             # Never drop a possible winner banner while an ordinary bid frame can go instead.
@@ -218,7 +223,7 @@ class Pipeline:
             images = (jpg(job["product"], 480) if job["product"] is not None else None, jpg(job["card"], quality=92))
             card.images = images
             self._emit(lambda: self._observe(t, card))
-            if card.kind in ("active", "win", "no_sale", "other") and (card.conf >= 0.8 or card.kind == "other"):
+            if card.kind in ("active", "win", "no_sale", "giveaway", "other") and (card.conf >= 0.8 or card.kind == "other"):
                 self._credible(t, "card", card.kind)
 
     def _do_viewers(self, slot):
@@ -317,10 +322,23 @@ class Pipeline:
     def _auction_changed(self, a, what, card=None):
         # The product photo comes only from bid frames, so it always predates the banner.
         product, banner = card.images if card else (None, None)
+        if not self.save_pictures:
+            product = banner = None
         if product and what == "active":
+            if a.seq not in self.shots:
+                self._keep_extra(a, "before", a.first_t - 6, a.first_t - .5)
             self._keep_shots(a)
+        if banner and what == "banner":
+            self._keep_extra(a, "after", a.end_t - 1, a.end_t + 1)
         self.store.auction(self.sid, a, product=product if what == "active" else None,
                            banner=banner if what == "banner" else None)
+
+    def _keep_extra(self, a, name, start, end):
+        """One look from just before bidding opened and one from the banner. Hosts often hold the item up best then, but it
+        can be a different item, so these are kept as evidence only and never used to name or match a product."""
+        near = [v for v in self.views if start <= v[0] + .5 <= end]
+        if near:
+            self.store.save_image(self.sid, a.seq, name, jpg(max(near, key=lambda v: v[1])[2], quality=90))
 
     def _keep_shots(self, a):
         """Save this lot's sharpest pictures, replacing a blurrier one once there are enough."""
@@ -357,7 +375,7 @@ class Pipeline:
                 continue
             rid = None
             if ln["words"]:
-                rid = self.store.request(self.sid, t, ln["text"], ln["conf"], ln["keywords"], ln["kind"], ln["words"])
+                rid = self.store.request(self.sid, t, ln["text"], ln["conf"], ln["keywords"], ln["kind"], ln["words"], ln["avoid"])
             self.recent_chat.append({"key": key, "seen": t, "id": rid})
 
     # ---------------------------------------------------------------- calibration
@@ -411,6 +429,9 @@ class Pipeline:
         with self.lock:
             self.held.clear()
             self.machine.finish(self.t)
+            self.store.reading(self.sid, self.t, "missed_frames", self.stats["missed"], f"{self.stats['card_reads']} card reads")
+            if self.box:
+                self.store.reading(self.sid, self.t, "phone_width", self.box[2])
 
     def fps(self):
         with self.lock:

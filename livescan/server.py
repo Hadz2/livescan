@@ -5,13 +5,13 @@ import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import cv2
 
-from . import __version__, compare, layout, names, photos, sources, summary, update
+from . import __version__, compare, guard, layout, names, photos, sources, summary, update
 from .pipeline import jpg
 from .runner import Session
 from .store import CHICAGO, Store, local
@@ -80,11 +80,12 @@ class App:
         self.store.import_failed_scan(self.root / "evidence" / "failed.csv")
         self.token = secrets.token_urlsafe(16)
         self.lock = threading.Lock()
-        self.closing = False
+        self.closing, self.used = False, 0
         self.photos = photos.Worker([self.store, self.demo],
                                     lambda: self.closing or (
                                         self.session is not None and not self.session.done.is_set()), lambda: self.ocr)
         self.ears = Ears(self.store)
+        threading.Thread(target=self._look_after, daemon=True).start()
         self.session = None
         self.snapshot = None             # (monitor, frame) used for drawing a rectangle
         self.ocr, self.ocr_error = None, ""
@@ -104,6 +105,19 @@ class App:
         except Exception as e:
             log.exception("OCR failed to load")
             self.ocr_error = f"Text reading could not start: {e}. Run setup.bat again."
+
+    def _look_after(self):
+        try:
+            guard.backup_if_due(self.data, guard.settings(self.store)["copies"])
+            self.used = guard.size(self.data)
+        except Exception:
+            log.exception("spare copy check failed")
+
+    def storage(self):
+        s, have = guard.settings(self.store), guard.copies(self.data)
+        return {**guard.space(self.data, s["warn_gb"]), "warn_gb": s["warn_gb"], "copies": s["copies"], "have": len(have),
+                "used_gb": round(self.used / guard.GB, 2),
+                "last": nice(datetime.fromtimestamp(have[-1].stat().st_mtime, timezone.utc).isoformat()) if have else ""}
 
     def pick_store(self, demo):
         return self.demo if demo else self.store
@@ -205,6 +219,7 @@ class App:
         if self.pick_store(True) is store:
             title = "DEMO " + title
         out = summary.build(store, sids, self.costs(q), title, self.box(q))
+        out["check"] = summary.check_rows(out["quality"])
         out["photos_ready"] = self.photos.ready
         out["photos_left"] = len(self.photos.todo(store)) if self.photos.ready and not self.photos.busy() else 0
         return store, out
@@ -260,9 +275,9 @@ class App:
                     (next((s["last_offset"] for s in sessions if s["id"] == sid), 0), sid or 0))[0]["g"]
         return {"sessions": sessions, "sid": sid, "auctions": rows[:300],
                 "wins": len(wins), "bid_total": sum(wins), "mean": sum(wins) / len(wins) if wins else None,
-                "review": sum(a["outcome"] == "review" for a in rows), "gap_seconds": round(secs, 1),
+                "review": sum(a["outcome"] in ("probable", "unresolved") for a in rows), "gap_seconds": round(secs, 1),
                 "gaps": st.q("SELECT start,end,reason FROM gaps WHERE session_id=? ORDER BY id", (sid or 0,)),
-                "requests": st.q("SELECT offset,last_offset,text,keywords FROM requests WHERE session_id=? AND kind!='chat' "
+                "requests": st.q("SELECT offset,last_offset,text,keywords FROM requests WHERE session_id=? AND kind IN ('request','restock','alternative') "
                                  "ORDER BY id DESC LIMIT 100", (sid or 0,)),
                 "hints": {str(k): v["printed"] or v["heard"] for k, v in names.suggest(st, sid).items() if v["printed"] or v["heard"]} if sid else {},
                 "best": {str(r["seq"]): r["source"] for r in st.q(
@@ -305,6 +320,8 @@ def make_server(app):
                 if u.path == "/api/state":
                     return self.send(200, {"ocr": app.ocr is not None, "ocr_error": app.ocr_error, "version": __version__, "boot": app.boot, "ears": app.ears.view(), "updates": app.updates.view(),
                                            "session": app.session.state() if app.session else None})
+                if u.path == "/api/storage":
+                    return self.send(200, app.storage())
                 if u.path == "/api/sources":
                     try:
                         mons = sources.list_monitors()
@@ -394,6 +411,13 @@ def make_server(app):
                         (app.root / update.OFF).unlink(missing_ok=True)
                     else:
                         (app.root / update.OFF).write_text("Delete this file to turn automatic updates back on.")
+                elif self.path == "/api/storage":
+                    if b.get("backup"):
+                        if not guard.backup(app.data, guard.settings(app.store)["copies"]):
+                            raise ValueError("The spare copy could not be made. Check that this PC has free space.")
+                    else:
+                        guard.set_settings(app.store, b["warn_gb"], b["copies"])
+                    out = app.storage()
                 elif self.path == "/api/listen":
                     app.ears.switch(b.get("on"))
                 elif self.path == "/api/paid":

@@ -3,12 +3,14 @@ import logging
 import threading
 import time
 
+from . import guard
 from .pipeline import Pipeline
 from .readers import money
 from .sources import SourceError
 
 log = logging.getLogger("livescan")
 TARGET_FPS = 4.0
+SPACE_EVERY, BACKUP_EVERY = 60.0, 3600.0
 
 
 class Session:
@@ -19,6 +21,7 @@ class Session:
                              keywords=store.keywords() if keywords is None else keywords)
         self.stop_flag, self.done = threading.Event(), threading.Event()
         self.error, self.progress = "", 0.0
+        self.awake, self.space = False, None
         self.last_frame = time.monotonic()
         self.t0, self.wall = time.monotonic(), time.time()
         self.ears = ears
@@ -51,6 +54,8 @@ class Session:
         if self.ears:
             self.ears.halt()
         self.done.set()
+        if self.source.live and not self.store.demo:
+            guard.backup(self.store.root, guard.settings(self.store)["copies"])
 
     def _offline(self):
         for t, frame in self.source.frames():
@@ -62,7 +67,34 @@ class Session:
             self.progress = min(1.0, t / self.source.total) if self.source.total else 0.0
         self.progress = 1.0
 
+    def _look_after(self, start):
+        """Free space every minute and a spare database copy every hour, off the scanning thread."""
+        while not self.stop_flag.wait(max(0.0, start + SPACE_EVERY - time.monotonic())):
+            start = time.monotonic()
+            try:
+                self.check_space()
+                if start - self.backed_up >= BACKUP_EVERY:
+                    self.backed_up = start
+                    guard.backup(self.store.root, guard.settings(self.store)["copies"])
+            except Exception:
+                log.exception("a routine check failed")
+
+    def check_space(self):
+        self.space = guard.space(self.store.root, guard.settings(self.store)["warn_gb"])
+        self.pipe.save_pictures = self.space["level"] != "full"
+
     def _live(self):
+        self.backed_up = time.monotonic()
+        self.check_space()
+        threading.Thread(target=self._look_after, args=(time.monotonic(),), daemon=True).start()
+        with guard.KeepAwake() as k:              # only while scanning, and undone however the scan ends
+            self.awake = k.on
+            try:
+                self._watch()
+            finally:
+                self.awake = False
+
+    def _watch(self):
         reader = threading.Thread(target=self._read_loop, daemon=True)
         reader.start()
         if self.ears:
@@ -117,6 +149,7 @@ class Session:
             stalled = self.source.live and not self.done.is_set() and time.monotonic() - self.last_frame > 5
             return {
                 "id": self.sid, "mode": self.mode, "running": not self.done.is_set(), "error": self.error,
+                "awake": self.awake, "space": self.space,
                 "progress": self.progress, "live": self.source.live, "t": round(p.t, 1),
                 "health": "failed" if stalled else h.state,
                 "message": "No new pictures are arriving. Check AirServer and the iPhone." if stalled else h.message,

@@ -95,6 +95,7 @@ def card_look(card):
 
 
 NO_SALE = re.compile(r"nosale|nobids|unsold|nowinner|notsold", re.I)
+GIVEAWAY = re.compile(r"giveaway|entertowin", re.I)       # TikTok's exact wording still has to be checked on a real one
 OTHER_CARD = re.compile(r"buynow|addtocart|add to cart|\bsold\b|shopnow", re.I)
 
 
@@ -107,7 +108,9 @@ def read_card(ocr, card):
     out = _read_active(ocr, card, gray, h, w) if look == "active_like" else _read_banner(ocr, card, gray, h, w)
     if out.kind == "unreadable":
         text = " ".join(r["text"] for r in out.raw)
-        if OTHER_CARD.search(text):
+        if GIVEAWAY.search(text.replace(" ", "")):
+            out.kind, out.conf = "giveaway", max(r["conf"] for r in out.raw)
+        elif OTHER_CARD.search(text):
             out.kind = "other"
     return out
 
@@ -260,6 +263,73 @@ KINDS = [("restock", r"restock|backinstock|(have|got|any)more(?!thing)|moreof"),
          ("request", r"pl[sz]+$|plea+s+e*|doyouhave|doyousell|canyoushow|canwesee|canisee|another|iwant|ineed|lookingfor")]
 
 
+# Words that turn a wish around, and the everyday questions that only look negative.
+NOT = set("no not dont doesnt isnt arent aint never without hate hates hated dislike stop skip nomore ew eww ugly gross boring tired sick enough non besides except".split())
+FINE = re.compile(r"\b(dont (you|u|yall|we) (have|sell|got|do)|do (you|u) not have|cant (wait|find)|cannot wait|not sure|never (had|tried|got|seen|owned)|"
+                  r"dont (miss|forget|have)|why (no|not)|if not|no way|not yet)\b")
+ELSE = re.compile(r"\b(any|anything|something|some|have|got|other|ones?|show|see|want|need)\b.*\b(not|non|without|besides|except|other than|instead of|less)\b|"
+                  r"\b(besides|other than|instead of|except|alternative|alternatives)\b")
+HAVE = re.compile(r"\b(any|have|got|get|sell|more|left|want|wants|need|needs|show|see|bring|find|looking|pl[sz]+|plea+s+e*|another|again|do|start|run)\b")
+ASKS = re.compile(r"^(is|are|was|were|what|whats|which|how|does|who|whos|where|when|why|did)\b")
+LIKES = re.compile(r"\b(love|loved|fav|favorite|favourite|obsessed|cute|best|amazing|so good)\b")
+SPAM = re.compile(r"follow(me|back|for|4)|f4f|checkmy|mypage|mylive|joinmy|subto|whatsapp|telegram|cashapp|dmme|http|www\.|\.com|notice me|noticeme|"
+                  r"sayhi|shoutout|giftme|linkinbio", re.I)
+NOTICE = re.compile(r"followed(the)?host$|sharedthe(live|video)|sent(a)?gift|^sent\w+x\d+$|likedthelive|isnowamoderator|welcometotiktok|"
+                    r"addedtocart|(just)?purchased$|becamea|isshopping|viewingproducts", re.I)
+
+
+def chat_meaning(text, parts, keywords):
+    """(kind, wanted keywords, unwanted keywords) for one message. Simple rules, no guessing at sarcasm."""
+    flat, said = re.sub(r"\s+", "", text).lower(), " ".join(parts)
+    if NOTICE.search(flat):
+        return "notice", [], []
+    if SPAM.search(flat):
+        return "spam", [], []
+    hits, asked = words.hits(parts, keywords), "?" in text
+    clean = FINE.sub(lambda m: " ".join("_" for _ in m[0].split()), said).split()
+    bad = []
+    for k in hits:
+        key = re.sub(r"[^a-z0-9]", "", k.lower())
+        n = next((i for i in range(len(parts)) if "".join(parts[i:]).startswith(key)), None)
+        if n is None:                                     # part of a longer word
+            n = next((i for i, w in enumerate(parts) if key in "".join(parts[i:i + 3])), 0)
+        near = clean[max(0, n - 4):n]
+        if near[-2:] in (["other", "than"], ["instead", "of"]):
+            near = ["not"]
+        for i, w in enumerate(near):                      # "not crunchy but soft": a turn ends the "not"
+            if w in ("but", "just", "only"):
+                near = near[i + 1:]
+                break
+        after = clean[n + 1:n + 6]
+        if any(w in NOT for w in near) or {"tired", "gross", "ugly", "boring", "nasty", "ew"} & set(after):
+            bad.append(k)
+    want = [k for k in hits if k not in bad]
+    if re.search(r"\bor (not|no|non)\b", said):                # "crunchy or not crunchy?"
+        return "question", [], []
+    if ELSE.search(said) and (bad or not hits) and re.search(r"\b(not|non|without|besides|except|than|instead|alternatives?|less)\b", said):
+        return "alternative", want, bad
+    if bad and not want:
+        if asked and "more" in clean and "no" in clean:   # "no more crunchy?" asks if it sold out
+            return "restock", [], []
+        return "unwanted", [], bad
+    kind = chat_kind(flat, [])
+    if kind in ("quality", "price", "shipping"):
+        return kind, [], bad
+    if ASKS.search(said) and not HAVE.search(said):
+        return "question", [], bad
+    if kind == "restock":
+        return kind, want, bad
+    if want and LIKES.search(said) and not HAVE.search(said):
+        return "likes", [], bad
+    if want:
+        return "request", want, bad
+    # Without a listed word, it is a request only if it names something: "cloud pls" yes, "pls" no.
+    things = [w for w in parts if len(w) > 2 and w not in words.STOP and not re.fullmatch(r"pl[sz]+|plea+s+e*", w)]
+    if kind == "request" and (things or re.search(r"another|onemore", flat)):
+        return "request", [], bad
+    return "chat", [], bad
+
+
 def chat_kind(flat, hits):
     for name, pattern in KINDS:
         if re.search(pattern, flat):
@@ -289,9 +359,8 @@ def read_chat(ocr, crop, keywords=KEYWORDS, native_width=707):
         box = crop[max(0, int(y0)):int(y1) + 1, max(0, int(x0)):int(x1) + 1]
         if not box.size or float(np.percentile(box.min(axis=2), 97)) < 236:
             continue
-        low = flat.lower()
         parts = words.split(text)
-        hits = words.hits(parts, keywords)
-        lines.append({"text": text, "conf": round(conf, 3), "y": y0, "keywords": hits, "kind": chat_kind(low, hits) or "chat",
+        kind, want, avoid = chat_meaning(text, parts, keywords)
+        lines.append({"text": text, "conf": round(conf, 3), "y": y0, "keywords": want, "avoid": avoid, "kind": kind,
                       "words": " ".join(parts)})
     return bought, lines

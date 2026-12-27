@@ -12,7 +12,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import words
-from .readers import KEYWORDS, chat_kind
+from .auction import BANNER_HOLD, BANNER_REPEAT, doubts, same_name, verdict
+from .readers import KEYWORDS, chat_meaning
 
 CHICAGO = ZoneInfo("America/Chicago")
 SCHEMA = """
@@ -45,6 +46,8 @@ CREATE TABLE IF NOT EXISTS gaps(id INTEGER PRIMARY KEY, session_id INTEGER, star
 CREATE TABLE IF NOT EXISTS calibrations(key TEXT PRIMARY KEY, box TEXT, regions TEXT, manual INTEGER, utc TEXT);
 """
 SELLERS = []          # filled in by the user on the Settings tab
+CHAT_RULES = "2"      # raise this to have saved chat sorted again. The messages themselves never change
+OUTCOME = {"confirmed": "win", "unsold": "no_sale"}
 CATEGORIES = ["Squishies", "Fragrance", "Makeup", "Clothing", "Electronics", "Other"]
 
 
@@ -54,6 +57,15 @@ def now():
 
 def local(utc):
     return datetime.fromisoformat(utc).astimezone(CHICAGO).strftime("%Y-%m-%d %H:%M:%S") if utc else ""
+
+
+def _copy(first, a):
+    """Is this record only the banner of the sale before it, read a second time?"""
+    if a["state"] != "won" or a["raw_active"] or a["banner_offset"] is None or first["banner_offset"] is None:
+        return False
+    who = lambda r: next((x["text"][:-4] for x in r["raw_banner"] if re.search(r"won!?$", x["text"], re.I)), "")
+    gap, name, price = a["banner_offset"] - first["banner_offset"], same_name(who(first), who(a)), a["win_price"] == first["win_price"]
+    return gap <= BANNER_REPEAT and price and name != "differ" or gap <= BANNER_HOLD and (price or name in ("same", "near"))
 
 
 def safe_cell(v):
@@ -68,7 +80,7 @@ class Store:
         self.dir = Path(folder)
         self.img = self.dir / ("evidence-replay" if demo else "evidence")
         self.img.mkdir(parents=True, exist_ok=True)
-        self.demo = demo
+        self.demo, self.root = demo, Path(folder)
         self.lock = threading.RLock()
         self.db = sqlite3.connect(self.dir / ("replay.db" if demo else "livescan.db"), check_same_thread=False,
                                   isolation_level=None)      # autocommit: every row is durable at once
@@ -80,6 +92,10 @@ class Store:
             self.db.execute("ALTER TABLE requests ADD COLUMN kind TEXT DEFAULT 'request'")
         if "words" not in {r["name"] for r in self.q("PRAGMA table_info(requests)")}:    # scans from 0.2
             self.db.execute("ALTER TABLE requests ADD COLUMN words TEXT")
+        if "avoid" not in {r["name"] for r in self.q("PRAGMA table_info(requests)")}:    # scans up to 0.9
+            self.db.execute("ALTER TABLE requests ADD COLUMN avoid TEXT DEFAULT ''")
+        if "reads" not in {r["name"] for r in self.q("PRAGMA table_info(auctions)")}:
+            self.db.execute("ALTER TABLE auctions ADD COLUMN reads TEXT")                # every banner reading
         if "mine" not in {r["name"] for r in self.q("PRAGMA table_info(sellers)")}:
             self.db.execute("ALTER TABLE sellers ADD COLUMN mine INTEGER DEFAULT 0")
             self.db.execute("ALTER TABLE sellers ADD COLUMN hidden INTEGER DEFAULT 0")
@@ -88,6 +104,9 @@ class Store:
                 self.db.execute("INSERT INTO sellers(name,handle) VALUES(?,?)", s)
         for r in self.q("SELECT id,text FROM requests WHERE words IS NULL"):
             self.x("UPDATE requests SET words=? WHERE id=?", (" ".join(words.split(r["text"])), r["id"]))
+        if not self.q("SELECT 1 FROM settings WHERE key='chat_rules' AND value=?", (CHAT_RULES,)):
+            self.retag(self.keywords())
+            self.x("INSERT OR REPLACE INTO settings VALUES('chat_rules',?)", (CHAT_RULES,))
         if not self.q("SELECT 1 FROM categories LIMIT 1"):
             for c in CATEGORIES:
                 self.db.execute("INSERT INTO categories(name) VALUES(?)", (c,))
@@ -176,25 +195,36 @@ class Store:
                    timer_max=a.timer_max, timer_last=a.timer_last, timer_resets=json.dumps(a.timer_resets),
                    needs_review=int(a.needs_review), flags=json.dumps(a.flags), raw_active=json.dumps(a.raw),
                    raw_banner=json.dumps(a.banner_raw), product_offset=a.product_t, banner_offset=a.banner_t,
-                   product_img=p, banner_img=b)
-        keep = {"product_img", "banner_img", "end_utc"}
-        sets = ",".join(f"{k}=COALESCE({'auctions.' + k + ',excluded.' + k if k == 'end_utc' else 'excluded.' + k + ',auctions.' + k})"
-                        if k in keep else f"{k}=excluded.{k}" for k in row if k not in ("session_id", "seq"))
+                   product_img=p, banner_img=b, reads=json.dumps([{k: r[k] for k in ("t", "price", "conf", "person")} for r in a.reads]))
+        # Pictures stay when nothing newer came with this update. The end time stays put unless bidding starts again.
+        own = {"product_img": "COALESCE(excluded.product_img,auctions.product_img)",
+               "banner_img": "COALESCE(excluded.banner_img,auctions.banner_img)",
+               "end_utc": "CASE WHEN excluded.end_utc IS NULL THEN NULL ELSE COALESCE(auctions.end_utc,excluded.end_utc) END"}
+        sets = ",".join(f"{k}={own.get(k, 'excluded.' + k)}" for k in row if k not in ("session_id", "seq"))
         self.x(f"INSERT INTO auctions({','.join(row)}) VALUES({','.join('?' * len(row))}) "
                f"ON CONFLICT(session_id,seq) DO UPDATE SET {sets}", tuple(row.values()))
 
-    def request(self, sid, t, text, conf, keywords, kind="request", split=None):
-        return self.x("INSERT INTO requests(session_id,offset,last_offset,text,conf,keywords,kind,words) "
-                      "VALUES(?,?,?,?,?,?,?,?)",
+    def request(self, sid, t, text, conf, keywords, kind="request", split=None, avoid=()):
+        return self.x("INSERT INTO requests(session_id,offset,last_offset,text,conf,keywords,kind,words,avoid) "
+                      "VALUES(?,?,?,?,?,?,?,?,?)",
                       (sid, t, t, text, conf, "|".join(keywords), kind,
-                       " ".join(words.split(text)) if split is None else split))
+                       " ".join(words.split(text)) if split is None else split, "|".join(avoid)))
 
     def tag(self, rid, text, keywords):
         """Work out again what a saved message asks for. The message itself is not changed."""
         parts = words.split(text)
-        found = words.hits(parts, keywords)
-        kind = chat_kind(re.sub(r"\s+", "", text).lower(), found) or "chat"
-        self.x("UPDATE requests SET keywords=?,kind=?,words=? WHERE id=?", ("|".join(found), kind, " ".join(parts), rid))
+        kind, want, avoid = chat_meaning(text, parts, keywords)
+        self.x("UPDATE requests SET keywords=?,kind=?,words=?,avoid=? WHERE id=?",
+               ("|".join(want), kind, " ".join(parts), "|".join(avoid), rid))
+
+    def retag(self, keywords):
+        with self.lock:                                          # one transaction, so old scans update quickly
+            self.db.execute("BEGIN")
+            try:
+                for r in self.q("SELECT id,text FROM requests"):
+                    self.tag(r["id"], r["text"], keywords)
+            finally:
+                self.db.execute("COMMIT")
 
     # ---- things the user can change
     def keywords(self):
@@ -210,13 +240,7 @@ class Store:
         if len(clean) > 200:
             raise ValueError("That's too many words. Keep it under 200.")
         self.x("INSERT OR REPLACE INTO settings VALUES('keywords',?)", (json.dumps(clean),))
-        with self.lock:                                          # one transaction, so old scans update quickly
-            self.db.execute("BEGIN")
-            try:
-                for r in self.q("SELECT id,text FROM requests"):
-                    self.tag(r["id"], r["text"], clean)
-            finally:
-                self.db.execute("COMMIT")
+        self.retag(clean)
         return clean
 
     def save_seller(self, sid, name, handle, mine):
@@ -264,7 +288,7 @@ class Store:
             if not isinstance(price, int) or not 0 < price < 10_000_000:
                 raise ValueError("Enter the winning price first.")
             edits = [("outcome", "win"), ("price", price)]
-        elif action in ("no_sale", "reject"):
+        elif action in ("no_sale", "reject", "giveaway", "duplicate"):
             edits = [("outcome", action)]
         elif action != "label":
             raise ValueError("Unknown review action.")
@@ -277,20 +301,31 @@ class Store:
         edits = {}
         for e in self.q("SELECT seq,field,value FROM edits WHERE session_id=? ORDER BY id", (sid,)):
             edits.setdefault(e["seq"], {})[e["field"]] = e["value"]
-        out = []
-        for a in self.q("SELECT * FROM auctions WHERE session_id=? ORDER BY seq DESC", (sid,)):
-            for k in ("flags", "timer_resets", "raw_active", "raw_banner"):
-                a[k] = json.loads(a[k] or "[]")
+        out, copies = [], {}
+        rows = self.q("SELECT * FROM auctions WHERE session_id=? ORDER BY seq DESC", (sid,))
+        for a in rows:
+            for k in ("flags", "timer_resets", "raw_active", "raw_banner", "reads"):
+                a[k] = json.loads(a[k]) if a[k] else [] if k != "reads" else None
+        old = None
+        for a in reversed(rows):
+            if old and a["reads"] is None and _copy(old, a):     # split by 0.9 or earlier. Kept, but not a second sale
+                copies[a["seq"]] = old["seq"]
+                old = {**old, "banner_offset": a["banner_offset"]}
+            else:
+                old = a if a["state"] == "won" else None
+        for a in rows:
             e = edits.get(a["seq"], {})
             a["label"] = e.get("label", "")
             a["reviewed"] = "outcome" in e
             if "outcome" in e:
-                a["outcome"] = {"win": "win", "no_sale": "no_sale", "reject": "rejected"}[e["outcome"]]
+                a["outcome"] = {"reject": "rejected"}.get(e["outcome"], e["outcome"])
                 a["final_price"] = int(e["price"]) if e["outcome"] == "win" else None
             else:
-                a["outcome"] = "win" if a["state"] == "won" and not a["needs_review"] else \
-                    "review" if a["needs_review"] else a["state"]
+                v = "duplicate" if a["seq"] in copies else verdict(a["state"], a["flags"])
+                a["outcome"] = OUTCOME.get(v, v)
                 a["final_price"] = a["win_price"] if a["outcome"] == "win" else None
+            a["doubts"] = {} if a["reviewed"] else doubts(a["flags"])
+            a["copy_of"] = copies.get(a["seq"])
             out.append(a)
         return out
 
@@ -305,7 +340,7 @@ class Store:
         w.writerow(["session", "data_type", "seller", "sequence", "lot", "title", "product_label", "outcome",
                     "confirmed_winning_bid_usd", "banner_price_read_usd", "last_active_bid_usd", "starting_bid_usd",
                     "shipping_shown", "banner_confidence", "first_seen_sec", "ended_sec", "ended_chicago", "ended_utc",
-                    "first_timer_seen", "max_timer_seen", "timer_resets", "winner_tag", "human_reviewed", "flags",
+                    "first_timer_seen", "max_timer_seen", "timer_resets", "winner_tag", "human_reviewed", "in_doubt", "flags",
                     "product_image", "banner_image", "banner_ocr"])
         for a in reversed(self.auctions(sid)):
             w.writerow([safe_cell(v) for v in (
@@ -313,6 +348,6 @@ class Store:
                 a["outcome"], dollars(a["final_price"]), dollars(a["win_price"]), dollars(a["last_bid"]),
                 dollars(a["start_price"]), a["shipping"] or "unknown", a["win_conf"], a["first_offset"], a["end_offset"],
                 local(a["end_utc"]), a["end_utc"], a["timer_first"], a["timer_max"], len(a["timer_resets"]),
-                a["winner_tag"], "yes" if a["reviewed"] else "no", "; ".join(a["flags"]), a["product_img"],
+                a["winner_tag"], "yes" if a["reviewed"] else "no", ", ".join(a["doubts"]), "; ".join(a["flags"]), a["product_img"],
                 a["banner_img"], " / ".join(r["text"] for r in a["raw_banner"]) if names else "")])
         return "\ufeff" + buf.getvalue()

@@ -77,7 +77,8 @@ def test_reads_the_name_off_a_real_box(store, frames, ocr):
     m = Machine(lambda a, what, card=None: store.auction(sid, a))
     for n, shots in enumerate(([frames[0], frames[1]], [frames[2]], [frames[3], frames[4]]), 1):
         m.observe(n * 20, Card("active", 100, 200, False, 5, str(n), conf=.99, lot_conf=.99))
-        m.observe(n * 20 + 5, Card("win", 500, person="a", conf=.99))
+        for late in (5, 5.6):
+            m.observe(n * 20 + late, Card("win", 500, person="a", conf=.99))
         for k, f in enumerate(shots):
             old = cv2.resize(f[307:968], (480, 449), interpolation=cv2.INTER_AREA)       # the size older scans saved
             store.save_image(sid, n, f"shot{k}", cv2.imencode(".jpg", old)[1].tobytes())

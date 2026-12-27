@@ -24,7 +24,8 @@ def fill(store, sales, asks=(), secs=2400):
     m = Machine(lambda a, what, card=None: store.auction(sid, a))
     for n, (price, axis, name) in enumerate(sales):
         m.observe(n * 20, Card("active", 100, 100, True, 5, str(n), conf=.99, lot_conf=.99, shipping="free"))
-        m.observe(n * 20 + 2, Card("win", price * 100, person=f"p{n}", conf=.99))
+        for late in (2, 2.6):                            # a real banner stays up long enough to be read more than once
+            m.observe(n * 20 + late, Card("win", price * 100, person=f"p{n}", conf=.99))
         if axis is not None:
             store.x("INSERT INTO photos VALUES(?,?,?,?,?)", (sid, n + 1, vec(axis).tobytes(), "x.jpg", "x.jpg"))
         if name:
@@ -130,7 +131,8 @@ def test_real_photos_pick_product_over_shelf_and_group(store, frames):
     enc = lambda i: cv2.imencode(".jpg", i)[1].tobytes()
     for n, shots in enumerate(([frames[0], frames[1]], [frames[2]], [frames[3]]), 1):
         m.observe(n * 20, Card("active", 100, 200, False, 5, str(n), conf=.99, lot_conf=.99))
-        m.observe(n * 20 + 5, Card("win", 500, person="a", conf=.99))
+        for late in (5, 5.6):
+            m.observe(n * 20 + late, Card("win", 500, person="a", conf=.99))
         for k, f in enumerate(shots):
             store.save_image(sid, n, f"shot{k}", enc(crop(f)))
         store.save_image(sid, n, "product", enc(shelf))          # last frame before the banner shows only the shelf

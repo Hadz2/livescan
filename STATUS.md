@@ -3,6 +3,21 @@
 **0.2.0.** Milestone 1 runs on the Windows laptop. First real LIVE (Monitor 1, about 2 minutes): 3 confirmed wins and 1
 "needs review", and all 4 prices match their saved banners. Whether any win was missed is not known: no tally was kept.
 
+**0.10.0** is Phase A: accuracy and long-scan safety. Phases B to E are not approved yet, so don't start them.
+- `auction.py`: a sale, its price, buyer and product are doubted separately (`doubts`, `verdict`). Price and name are voted on over
+  several banner readings (`Auction.reads`). Records are never joined on price or name alone. The same banner must be unbroken, or
+  match on both within 10 s with no bidding between. Unsure ones stay separate, marked "could be a repeat".
+- Outcomes: win, probable (never in totals), unresolved, no_sale, giveaway, duplicate, rejected. Old scans are re-judged when read,
+  and the saved rows are not changed. Totals of old scans can therefore go up (clear sales held back only by an old photo).
+- `readers.chat_meaning`: only `request` and `restock` count as demand. `requests.avoid` holds what people don't want.
+- `guard.py`: stay-awake during live scans, free-space warning, checked database copies in `data/backups`. Scans and pictures are
+  never deleted. To restore: close LiveScan, copy a backup over `data/livescan.db`, and remove `livescan.db-wal` and `-shm`.
+- `accuracy.py`: `python -m livescan accuracy template answers.csv`, fill it in, then `accuracy video.mp4 answers.csv`. Use
+  `--keep-apart` for recordings never used for tuning. Results go to `data/accuracy.json` and the Scan check panel.
+- Each lot also keeps `-before.jpg` and `-after.jpg` as evidence only. They can show another item, so nothing is named from them.
+- Accuracy on real LIVEs is NOT measured yet: no recording has been supplied. Simulated LIVEs only show the new rules beat the old.
+  Not tested on Windows: stay-awake. Not seen for real: TikTok's giveaway and no-sale cards (wording is a guess).
+
 **0.9.2** finds where each seller holds items. Photos now cover the whole scene down to the bid card (it stopped at 63% of
 the screen, which cut off items shown at table height). `photos.usual_spots` learns the usual spot per live, `Matcher.look`
 zooms in there, and `chat_rows` keeps chat out of the printed names. Scans made before this can't get the missing part back.

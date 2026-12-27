@@ -224,6 +224,15 @@ def model():
         print(f"Photo matching could not be downloaded ({e}).\nEverything else works. Run setup.bat again to retry.")
 
 
+def accuracy():
+    from .accuracy import main as go
+    from .store import Store
+    try:
+        print(go(sys.argv[2:], ROOT / "data", lambda: Store(ROOT / "data")))
+    except ValueError as e:
+        sys.exit(str(e))
+
+
 def check():
     from . import sources
     print(f"Windows build {platform.version()}" if sources.WINDOWS else f"{platform.platform()} (screen capture needs Windows)")
@@ -245,7 +254,7 @@ def main():
     from .sources import dpi_aware
     dpi_aware()
     cmd = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else "run"
-    {"run": run, "replay": replay, "bench": bench, "check": check, "start": start, "update": fetch, "deploy": deploy, "workcopy": workcopy, "model": model}.get(cmd, lambda: sys.exit(__doc__))()
+    {"run": run, "replay": replay, "bench": bench, "check": check, "start": start, "update": fetch, "deploy": deploy, "workcopy": workcopy, "model": model, "accuracy": accuracy}.get(cmd, lambda: sys.exit(__doc__))()
 
 
 if __name__ == "__main__":

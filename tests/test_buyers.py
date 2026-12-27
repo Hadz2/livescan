@@ -15,8 +15,9 @@ def scan(store, sales, mine=False):
         m.observe(t, Card("active", 100, 100, True, 5, str(n), conf=.99, lot_conf=.99))
         for k, who in enumerate(leaders):
             store.reading(sid, t + 0.5 + k / 2, "card_active", 100, f"5s / $1 / {who} is winning / #{n}", .99)
-        m.observe(t + 3, Card("win", price * 100, person=name, conf=.99, raw=[
-            {"field": "banner0", "text": f"{name}won!", "conf": .97}, {"field": "banner1", "text": f"Winning bid ${price}", "conf": .99}]))
+        for late in (3, 3.6):                            # a real banner is read more than once
+            m.observe(t + late, Card("win", price * 100, person=name, conf=.99, raw=[
+                {"field": "banner0", "text": f"{name}won!", "conf": .97}, {"field": "banner1", "text": f"Winning bid ${price}", "conf": .99}]))
     store.end(sid, len(sales) * 20, "complete")
     return sid
 
