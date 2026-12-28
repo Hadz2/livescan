@@ -3,6 +3,7 @@
 **0.2.0.** Milestone 1 runs on the Windows laptop. First real LIVE (Monitor 1, about 2 minutes): 3 confirmed wins and 1
 "needs review", and all 4 prices match their saved banners. Whether any win was missed is not known: no tally was kept.
 
+- **0.11.4**: "Add names from Claude" on the Summary tab loads a names file for the one scan it was made from and never replaces a typed name. More perfume lines in the catalog. Up to four hard boxes between two that read the same now get that name as a guess (check). Tested on Linux; not yet used on the Windows laptop.
 **0.11.3** reads the names in every scan before comparing any photos, and says when the chosen scan's names are done.
 
 **0.11.2** shows the scan list right away: `names.glance` never waits, matching is about 6 times faster with the same results, and the

@@ -26,17 +26,17 @@ Viktor & Rolf = viktorrolf, viktor and rolf, viktor rolf, viktoretrolf
 Dolce & Gabbana = dolcegabbana, dolce gabbana, dolce gabana, dolce and gabbana, d&g
   Light Blue = dolce light blue, +granny smith apple, +cedarwood, +light bleue; Light Blue Intense; The One = dolce the one; Devotion = dolce devotion; ~Lily = dolce lily, +lil; ~Garden = dolce garden; ~Shine = dolce shine; ~Peony; ~Rose; L'Imperatrice = limperatrice
 Marc Jacobs = 
-  ~Daisy = marc jacobs daisy; Daisy Love; Daisy Love Eau So Sweet = daisy love marc jacobs eau so sweet; Daisy Eau So Fresh = eau so fresh; Daisy Ever So Fresh; Daisy Dream; Daisy Wild; ~Perfect = marc jacobs perfect; ~Dot = marc jacobs dot
+  ~Daisy = marc jacobs daisy; Daisy Love; Daisy Love Eau So Sweet = daisy love marc jacobs eau so sweet; Daisy Eau So Fresh = eau so fresh; Daisy Ever So Fresh; Daisy Dream; Daisy Wild; ~Perfect = marc jacobs perfect; ~Dot = marc jacobs dot; Daisy Eau So Intense = eau so intense
 Valentino = 
-  Donna Born in Roma = donna born in roma, valentino donna; Uomo Born in Roma = uomo born in roma, valentino uomo; Born in Roma = born in rome; Donna Born in Roma Intense; Born in Roma Extradose; Born in Roma Green Stravaganza = green stravaganza; Born in Roma Coral Fantasy = coral fantasy; Purple Melancholia; ~Voce Viva
+  Donna Born in Roma = donna born in roma, valentino donna; Uomo Born in Roma = uomo born in roma, valentino uomo; Born in Roma = born in rome; Donna Born in Roma Intense; Born in Roma Extradose; Born in Roma Green Stravaganza = green stravaganza; Born in Roma Coral Fantasy = coral fantasy; Purple Melancholia; ~Voce Viva; Donna Born in Roma Coral Fantasy = donna coral fantasy, coral fantasy
 Givenchy = 
   Very Irresistible; Irresistible = givenchy irresistible; L'Interdit = linterdit; Gentleman = givenchy gentleman; ~Pi; ~Hot Couture; Ange ou Demon
 Versace = 
   Dylan Turquoise; Dylan Blue; Dylan Purple; Bright Crystal; Bright Crystal Absolu; Crystal Noir; Yellow Diamond; Eros; Eros Flame; Eros Pour Femme; Eros Energy; ~Pour Homme; ~Man Eau Fraiche = eau fraiche
 Rabanne = paco rabanne, pacorabanne
-  Lady Million; Lady Million Gold = million gold; 1 Million = one million; 1 Million Elixir; ~Fame = rabanne fame; ~Invictus = invictus; ~Phantom = rabanne phantom; Olympea; ~Pure XS
+  Lady Million; Lady Million Gold = million gold; 1 Million = one million; 1 Million Elixir; ~Fame = rabanne fame; ~Invictus = invictus; ~Phantom = rabanne phantom; Olympea; ~Pure XS; Olympea Flora
 Jimmy Choo = 
-  ~Illicit = jimmy choo illicit; ~Illicit Flower; I Want Choo; I Want Choo Forever; ~Fever = jimmy choo fever; ~Blossom; ~Man; ~Urban Hero; ~Rose Passion
+  ~Illicit = jimmy choo illicit; ~Illicit Flower; I Want Choo; I Want Choo Forever; ~Fever = jimmy choo fever; ~Blossom; ~Man; ~Urban Hero; ~Rose Passion; ~Man Ice = jimmy choo man ice
 Ariana Grande = ariana
   Cloud 2.0 Intense = cloud 2.0, +loud 2.0, +ud 2.0, +od 2.0, cloud intense, ariana grande cloud 2.0 intense; ~Cloud = ariana cloud, ariana grande cloud; ~Cloud Pink = cloud pink; Thank U Next = thank you next; ~R.E.M. = ariana rem; ~Sweet Like Candy = sweet like candy; ~Ari; ~Mod Vanilla = mod vanilla; ~Mod Blush = mod blush; ~God Is a Woman = god is a woman; ~Lovenotes
 Jo Malone = jomalone
@@ -82,7 +82,7 @@ Chloe =
 Narciso Rodriguez = 
   ~For Her; ~Pure Musc; ~Musc Noir; ~All of Me
 Bvlgari = bulgari
-  Omnia Crystalline; Omnia Amethyste; Omnia Coral; ~Man in Black; ~Aqva
+  Omnia Crystalline; Omnia Amethyste; Omnia Coral; ~Man in Black; ~Aqva; ~Man Terrae Essence = terrae essence
 Hermes = 
   Terre d'Hermes; Twilly d'Hermes; Un Jardin; ~H24
 Montblanc = mont blanc
@@ -108,7 +108,19 @@ Noyz =
 Mind Games = mindgames
   ~Queening; ~Blockade; ~French Defense
 Mykonos = 
-  Sorrento
+  Sorrento; ~Conquer = mykonos conquer; ~Pink Drops = mykonos pink drops, pink drops
+Moschino = 
+  Toy 2 = moschino toy 2; Toy Boy = moschino toy boy; Fresh Couture = moschino fresh couture; ~Gummy = moschino gummy, gummy moschino
+Issey Miyake = isseymiyake
+  Pleats Please; L'Eau d'Issey = leau dissey; ~Fusion
+Banana Republic = bananarepublic
+  ~Rosewood = banana republic rosewood
+Clean Reserve = 
+  Golden Citrus = notes of mandarin oil; ~Warm Cotton = clean warm cotton, clean reserve warm cotton; ~Skin
+Golf le Fleur = golflefleur, le fleur
+  French Waltz
+Armaf = 
+  Odyssey Marshmallow = marshmallow gourmand edition; Odyssey Homme; Odyssey Mandarin Sky = mandarin sky; Club de Nuit
 Billie Eilish = 
   Eilish; ~Your Turn; Eilish No 2
 Sabrina Carpenter = 
@@ -317,10 +329,18 @@ def settle(found):
     """found: {seq: name() result or None}, in selling order. Sellers run the same item several times in a row, so lots in
     one run share the size and type that most of them showed, and an unreadable lot inside a run is a guess, not a sure name."""
     seqs = sorted(found)
-    for a, b, c in zip(seqs, seqs[1:], seqs[2:]):
-        l, m, r = found[a], found[b], found[c]
-        if l and r and l["name"] == r["name"] and (m is None or _words(m["name"]) < _words(l["name"])):
-            found[b] = {**l, "sure": False}
+    for at, a in enumerate(seqs):
+        l = found[a]
+        if not l or l["name"] in BRANDS:
+            continue
+        for to in range(at + 1, min(at + 6, len(seqs))):         # up to four hard ones between two boxes that read the same
+            m = found[seqs[to]]
+            if m and m["name"] == l["name"]:
+                for q in seqs[at + 1:to]:
+                    found[q] = {**l, "sure": False}
+                break
+            if m and not _words(m["name"]) < _words(l["name"]):
+                break
     runs, last = [], None
     for s in seqs:
         n = found[s]

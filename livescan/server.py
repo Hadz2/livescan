@@ -261,6 +261,27 @@ class App:
         for sid, seq in b["lots"][:500]:
             store.review(int(sid), int(seq), "label", label=label)
 
+    def load_names(self, b):
+        """Names from a file made in a Claude chat. It only fits the scan it was made from, and never replaces a name typed here."""
+        rows = b.get("names")
+        if b.get("kind") != "livescan-names" or not isinstance(rows, list) or not rows or len(rows) > 5000:
+            raise ValueError("That isn't a names file from Claude.")
+        scan = self.store.q("SELECT id FROM sessions WHERE started_utc=? AND mode!='import'", (str(b.get("started_utc")),))
+        if len(scan) != 1:
+            raise ValueError("The scan these names belong to isn't on this PC.")
+        sid, new, kept = scan[0]["id"], [], 0
+        have = {a["seq"]: a["label"].strip() for a in self.store.auctions(sid)}
+        for seq, name in rows:
+            if type(seq) is not int or not isinstance(name, str) or not name.strip():
+                raise ValueError("That names file is damaged.")
+            if have.get(seq) == "":
+                new.append((seq, name.strip()))
+            else:
+                kept += 1
+        for seq, name in new:
+            self.store.review(sid, seq, "label", label=name)
+        return {"sid": sid, "added": len(new), "kept": kept}
+
     def report(self, demo, sid):
         st = self.pick_store(demo)
         sessions = st.q("SELECT s.id,s.mode,s.source,s.started_utc,s.ended_utc,s.last_offset,s.status,s.note,s.seller_id,l.name seller "
@@ -422,6 +443,8 @@ def make_server(app):
                     app.pick_store(b.get("demo")).set_paid(b.get("name", ""), b.get("cents"))
                 elif self.path == "/api/name":
                     app.name_lots(b)
+                elif self.path == "/api/names":
+                    out = app.load_names(b)
                 elif self.path == "/api/review":
                     app.pick_store(b.get("demo")).review(int(b["sid"]), int(b["seq"]), b["action"], b.get("price"),
                                                          b.get("label"))

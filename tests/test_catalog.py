@@ -120,3 +120,38 @@ def test_names_in_every_scan_come_before_photos(tmp_path, monkeypatch):
         time.sleep(.05)
     assert order == [(k, sid, q) for k in ("name", "photo") for sid in (2, 1) for q in (1, 2)]
     w.busy = lambda: True
+
+
+def test_new_lines_are_read_off_the_box():
+    for words, want in [(("ODYSSEY", "MARSHMALLOW"), "Armaf Odyssey Marshmallow"), (("MYKONOS", "CONQUER"), "Mykonos Conquer"),
+                        (("CLEAN", "RESERVE", "golden citrus"), "Clean Reserve Golden Citrus"), (("PLEATS PLEASE", "ISSEY MIYAKE"), "Issey Miyake Pleats Please"),
+                        (("ROSEWOOD", "BANANA REPUBLIC"), "Banana Republic Rosewood"), (("JIMMY CHOO", "MAN", "ICE"), "Jimmy Choo Man Ice"),
+                        (("DAISY", "MARC JACOBS", "EAU SO INTENSE"), "Marc Jacobs Daisy Eau So Intense"), (("OLYMPEA", "FLORA"), "Rabanne Olympea Flora")]:
+        got = catalog.name([[[t, .99, .5, .3 + .06 * i, .06] for i, t in enumerate(words)]])
+        assert got and got["name"] == want, (words, got)
+
+
+def test_hard_boxes_between_two_that_match_are_a_guess():
+    n = lambda name: {"name": name, "kind": "", "size": "", "sure": True}
+    got = catalog.settle({1: n("Rabanne Lady Million"), 2: n("Rabanne"), 3: None, 4: n("Rabanne"), 5: n("Rabanne Lady Million"), 6: n("Rabanne"), 7: n("Prada Paradoxe")})
+    assert [got[i]["name"] for i in range(1, 8)] == ["Rabanne Lady Million"] * 5 + ["Rabanne", "Prada Paradoxe"]
+    assert [got[i]["sure"] for i in range(1, 6)] == [True, False, False, False, True]
+
+
+def test_names_file_fits_only_its_own_scan_and_keeps_typed_names(tmp_path):
+    import types
+    import pytest
+    from livescan.server import App
+    from livescan.store import Store
+    from test_summary import fill
+    s = Store(tmp_path)
+    sid = fill(s, [(5, None, "Mine"), (6, None, ""), (7, None, "")])
+    app = types.SimpleNamespace(store=s)
+    good = {"kind": "livescan-names", "started_utc": s.q("SELECT started_utc t FROM sessions")[0]["t"], "names": [[1, "Other"], [2, "Prada Paradoxe"], [9, "Gone"]]}
+    assert App.load_names(app, good) == {"sid": sid, "added": 1, "kept": 2}
+    assert {a["seq"]: a["label"] for a in s.auctions(sid)} == {1: "Mine", 2: "Prada Paradoxe", 3: ""}
+    for bad in ({**good, "started_utc": "x"}, {**good, "kind": ""}, {**good, "names": [[3, "Fine"], ["3", "Bad"]]}):
+        with pytest.raises(ValueError):
+            App.load_names(app, bad)
+    assert s.auctions(sid)[0]["label"] == ""
+    s.close()
