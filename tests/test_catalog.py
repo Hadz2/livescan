@@ -64,12 +64,12 @@ def test_a_box_read_again_shows_its_new_name(tmp_path):
     s.x("INSERT INTO looks VALUES(1,1,3,NULL,'[]')")
     s.x("INSERT INTO looks VALUES(1,2,3,NULL,'[]')")
     w = photos.Worker([s], lambda: True)
-    assert not names.suggest(s, 1)[1]["printed"] and w.unread(s) == 2
+    assert not names.suggest(s, 1)[1]["printed"] and w.unread(s, [1]) == 2
     text = json.dumps([[row("DAISY LOVE", .5), row("MARC JACOBS", .55), row("EAU SO SWEET", .6)]])
     s.x("INSERT OR REPLACE INTO looks VALUES(1,1,?,NULL,?)", (-photos.VERSION, text))
     for _ in range(2):
         assert names.suggest(s, 1)[1]["printed"] == "Marc Jacobs Daisy Love Eau So Sweet"
-    assert w.unread(s) == 1 and len(w.todo(s)) == 2
+    assert w.unread(s, [1]) == 1 and w.unread(s, [9]) == 0 and len(w.todo(s)) == 2
     s.close()
 
 
@@ -94,3 +94,29 @@ def test_the_scan_list_never_waits_for_names(tmp_path, monkeypatch):
         time.sleep(.05)
     assert done and got[1]["printed"] == "Versace Dylan Turquoise" and len(calls) == 1
     s.close()
+
+
+def test_names_in_every_scan_come_before_photos(tmp_path, monkeypatch):
+    import time
+    from livescan import photos
+    from livescan.store import Store
+    from test_summary import fill
+    s, order = Store(tmp_path), []
+    fill(s, [(5, None, "")] * 2)
+    fill(s, [(6, None, "")] * 2)
+    monkeypatch.setattr(photos, "Matcher", lambda: None)
+    monkeypatch.setattr(photos, "usual_spots", lambda *a: None)
+    monkeypatch.setattr(photos, "scan_background", lambda *a: None)
+    monkeypatch.setattr(photos, "read_text", lambda st, sid, q, *a: order.append(("name", sid, q)))
+    monkeypatch.setattr(photos, "analyse", lambda m, st, sid, q, *a: (order.append(("photo", sid, q)),
+                                                                        st.x("INSERT INTO looks VALUES(?,?,?,NULL,'[]')", (sid, q, photos.VERSION))))
+    w = photos.Worker([s], lambda: False, lambda: object())
+    w.ready = True
+    w.start()
+    w.wake.set()
+    for _ in range(100):
+        if len(order) >= 8:
+            break
+        time.sleep(.05)
+    assert order == [(k, sid, q) for k in ("name", "photo") for sid in (2, 1) for q in (1, 2)]
+    w.busy = lambda: True

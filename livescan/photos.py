@@ -306,10 +306,11 @@ class Worker(threading.Thread):
                        "AND p.seq=a.seq JOIN sessions n ON n.id=a.session_id WHERE COALESCE(p.ver,0)<? "
                        "AND n.ended_utc IS NOT NULL ORDER BY a.session_id DESC, a.seq", (VERSION,))
 
-    def unread(self, store):
+    def unread(self, store, sids):
         """Lots whose boxes haven't been read yet. The rest of the studying only groups lookalikes."""
         return store.q("SELECT COUNT(*) n FROM auctions a LEFT JOIN looks p ON p.session_id=a.session_id AND p.seq=a.seq "
-                       "JOIN sessions n ON n.id=a.session_id WHERE COALESCE(p.ver,0) NOT IN (?,?) AND n.ended_utc IS NOT NULL", (VERSION, -VERSION))[0]["n"]
+                       "JOIN sessions n ON n.id=a.session_id WHERE COALESCE(p.ver,0) NOT IN (?,?) AND n.ended_utc IS NOT NULL "
+                       f"AND n.id IN ({','.join('?' * len(sids))})", (VERSION, -VERSION, *sids))[0]["n"]
 
     def one(self, store, sid, seq, go, last=False):
         """One bad picture must not stop the rest."""
@@ -331,25 +332,30 @@ class Worker(threading.Thread):
             try:
                 jobs = [(s, r) for s in self.stores for r in self.todo(s)]
                 self.left = len(jobs)
-                for store in self.stores:
-                    for sid in dict.fromkeys(r["s"] for s, r in jobs if s is store):
-                        lots = [r["q"] for s, r in jobs if s is store and r["s"] == sid]
-                        matcher = matcher or Matcher()
-                        back = scan_background(store, sid)
-                        have = {r["seq"] for r in store.q("SELECT seq FROM looks WHERE session_id=? AND ver=?", (sid, -VERSION))}
-                        for q in lots:                            # names first, so a new scan makes sense within minutes
-                            if self.busy():
-                                break
-                            if q not in have:
-                                self.one(store, sid, q, lambda: read_text(store, sid, q, back, self.ocr()))
+                scans = {}
+                for store, r in jobs:
+                    scans.setdefault((store, r["s"]), []).append(r["q"])
+                backs = {}
+                for (store, sid), lots in scans.items():          # names in every scan first, so they all make sense within minutes
+                    if self.busy():
+                        break
+                    back = backs[store, sid] = scan_background(store, sid)
+                    have = {r["seq"] for r in store.q("SELECT seq FROM looks WHERE session_id=? AND ver=?", (sid, -VERSION))}
+                    for q in lots:
                         if self.busy():
                             break
-                        usual = usual_spots(matcher, store, sid)
-                        for q in lots:
-                            if self.busy():
-                                break
-                            self.one(store, sid, q, lambda: analyse(matcher, store, sid, q, back, self.ocr(), usual), last=True)
-                            self.left -= 1
+                        if q not in have:
+                            self.one(store, sid, q, lambda: read_text(store, sid, q, back, self.ocr()))
+                for (store, sid), lots in scans.items():
+                    if self.busy():
+                        break
+                    matcher = matcher or Matcher()
+                    usual = usual_spots(matcher, store, sid)
+                    for q in lots:
+                        if self.busy():
+                            break
+                        self.one(store, sid, q, lambda: analyse(matcher, store, sid, q, backs[store, sid], self.ocr(), usual), last=True)
+                        self.left -= 1
             except Exception:
                 log.exception("photo matching failed")
                 self.ready = False
