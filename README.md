@@ -1,7 +1,7 @@
 # LiveScan
 
 Reads the TikTok Shop auction screen you mirror with AirServer and records lots, bids and winning banners.
-Your scans stay on your PC. The internet is only used to download parts and to check this page for a newer version.
+Your scans stay on your PC. The internet is only used to download parts and to check this page for a newer version, unless you turn on automatic names with Claude (see the end).
 
 ## Set up once
 
