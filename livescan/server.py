@@ -15,6 +15,7 @@ from . import __version__, compare, guard, layout, names, photos, sources, summa
 from .pipeline import jpg
 from .runner import Session
 from .store import CHICAGO, Store, local
+from .claude import Claude
 from .ears import Ears
 from .reports import Reports, pack
 
@@ -37,7 +38,7 @@ class Updates(threading.Thread):
 
     def free(self):
         a = self.app
-        return not (a.photos.busy() or a.photos.left or a.ears.getting or a.ears.busy()) and time.monotonic() - a.touched > 90
+        return not (a.photos.busy() or a.photos.left or a.ears.getting or a.ears.busy() or a.claude.asking) and time.monotonic() - a.touched > 90
 
     def once(self, asked=False):
         when = datetime.now(CHICAGO)
@@ -85,6 +86,7 @@ class App:
                                     lambda: self.closing or (
                                         self.session is not None and not self.session.done.is_set()), lambda: self.ocr)
         self.ears = Ears(self.store)
+        self.claude = Claude(self.store, self.photos, lambda: self.closing or self.session is not None and not self.session.done.is_set())
         threading.Thread(target=self._look_after, daemon=True).start()
         self.session = None
         self.snapshot = None             # (monitor, frame) used for drawing a rectangle
@@ -97,6 +99,7 @@ class App:
         self.touched = time.monotonic()            # last time the user changed something
         self.updates = Updates(self)
         self.updates.start()
+        self.claude.start()
 
     def _load_ocr(self):
         try:
@@ -341,7 +344,7 @@ def make_server(app):
                 if u.path == "/icon.png":
                     return self.send(200, (STATIC / "icon.png").read_bytes(), "image/png")
                 if u.path == "/api/state":
-                    return self.send(200, {"ocr": app.ocr is not None, "ocr_error": app.ocr_error, "version": __version__, "boot": app.boot, "ears": app.ears.view(), "updates": app.updates.view(),
+                    return self.send(200, {"ocr": app.ocr is not None, "ocr_error": app.ocr_error, "version": __version__, "boot": app.boot, "ears": app.ears.view(), "updates": app.updates.view(), "claude": app.claude.view(),
                                            "session": app.session.state() if app.session else None})
                 if u.path == "/api/storage":
                     return self.send(200, app.storage())
@@ -443,6 +446,9 @@ def make_server(app):
                     app.pick_store(b.get("demo")).set_paid(b.get("name", ""), b.get("cents"))
                 elif self.path == "/api/name":
                     app.name_lots(b)
+                elif self.path == "/api/claude":
+                    app.claude.change(b)
+                    out = app.claude.view()
                 elif self.path == "/api/names":
                     out = app.load_names(b)
                 elif self.path == "/api/review":

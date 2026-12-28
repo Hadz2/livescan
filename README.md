@@ -110,3 +110,9 @@ under Settings. Anyone who can change the GitHub page can change the app, so kee
 
 LiveScan keeps the PC awake only while a scan runs. It can't stop a closed lid, so leave the laptop open and plugged in. It warns
 you when space runs low and keeps spare copies of your results (Settings, Storage). It never deletes scans or pictures.
+
+## Automatic names with Claude (optional)
+
+Off by default. If you paste your own Claude key on the Settings tab, LiveScan sends one picture of each product it can't name to Claude after a scan,
+without the strips where TikTok shows gifts and chat, plus up to 40 product names it already uses. It sends no buyers, sellers or prices. The key is
+kept in `data/claude-key.txt` on this PC. It stops at the monthly limit you set. Turn off removes the key.

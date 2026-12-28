@@ -203,8 +203,8 @@ def suggest(store, sid):
 
 def _stamp(store, sid):
     s = store.q("SELECT (SELECT COALESCE(MAX(id),0) FROM speech WHERE session_id=?) a,(SELECT COUNT(*)||':'||COALESCE(SUM(ver),0) FROM looks "
-                "WHERE session_id=?) b,(SELECT COALESCE(SUM(last_offset),0) FROM auctions WHERE session_id=?) c", (sid,) * 3)[0]
-    return (str(store.dir), store.demo, sid), (s["a"], s["b"], s["c"])
+                "WHERE session_id=?) b,(SELECT COUNT(*) FROM ai WHERE session_id=?) d,(SELECT COALESCE(SUM(last_offset),0) FROM auctions WHERE session_id=?) c", (sid,) * 4)[0]
+    return (str(store.dir), store.demo, sid), (s["a"], s["b"], s["c"], s["d"])
 
 
 def _suggest(store, sid):
@@ -217,11 +217,14 @@ def _suggest(store, sid):
     raw = {r["seq"]: r["text"] for r in store.q("SELECT seq,text FROM looks WHERE session_id=? AND text IS NOT NULL", (sid,))}
     marks = printed({q: json.loads(t) for q, t in raw.items()})
     box = catalog.settle({q: dict(n) if (n := _box(t)) else None for q, t in raw.items()})        # settle() edits its input
+    asked = {r["seq"]: r for r in store.q("SELECT seq,name,sure FROM ai WHERE session_id=? AND name!=''", (sid,))}
     out = {}
     for a in lots:
         q, b = a["seq"], box.get(a["seq"])
         out[q] = {"heard": names.get(q) or _brand(said.get(q, [])), "printed": catalog.full(b) if b else marks.get(q, ""),
-                  "sure": bool(b and b["sure"]), "said": said.get(q, [])}
+                  "sure": bool(b and b["sure"]), "said": said.get(q, []), "ai": False}
+        if q in asked and not out[q]["sure"]:                    # clear print on the box beats Claude's answer
+            out[q].update(printed=asked[q]["name"], sure=bool(asked[q]["sure"]), ai=True)
     _cache[key] = (stamp, out)
     return out
 

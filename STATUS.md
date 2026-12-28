@@ -3,6 +3,9 @@
 **0.2.0.** Milestone 1 runs on the Windows laptop. First real LIVE (Monitor 1, about 2 minutes): 3 confirmed wins and 1
 "needs review", and all 4 prices match their saved banners. Whether any win was missed is not known: no tally was kept.
 
+- **0.12.0**: optional naming by Claude (`claude.py`), off until the user pastes their own key on Settings. After a scan it sends one cropped picture
+  per product that has no sure name, cheapest model first and a better one only when unsure, under a monthly limit. Print read off the box and typed
+  names always win. Tested with the real library against a pretend server. Real answers, their accuracy and the real bill are not tested yet.
 - **0.11.4**: "Add names from Claude" on the Summary tab loads a names file for the one scan it was made from and never replaces a typed name. More perfume lines in the catalog. Up to four hard boxes between two that read the same now get that name as a guess (check). Tested on Linux; not yet used on the Windows laptop.
 **0.11.3** reads the names in every scan before comparing any photos, and says when the chosen scan's names are done.
 

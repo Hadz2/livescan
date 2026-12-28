@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS looks(session_id INTEGER, seq INTEGER, ver INTEGER, s
   PRIMARY KEY(session_id, seq));
 CREATE TABLE IF NOT EXISTS speech(id INTEGER PRIMARY KEY, session_id INTEGER, start REAL, end REAL, text TEXT);
 CREATE INDEX IF NOT EXISTS speech_by_session ON speech(session_id, start);
+CREATE TABLE IF NOT EXISTS ai(session_id INTEGER, seq INTEGER, name TEXT, sure INTEGER, how TEXT, utc TEXT, PRIMARY KEY(session_id, seq));
+CREATE TABLE IF NOT EXISTS asks(id INTEGER PRIMARY KEY, utc TEXT, model TEXT, usd REAL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS paid(name TEXT PRIMARY KEY, cents INTEGER, utc TEXT);
 CREATE TABLE IF NOT EXISTS gaps(id INTEGER PRIMARY KEY, session_id INTEGER, start REAL, end REAL, reason TEXT);

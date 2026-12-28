@@ -105,7 +105,7 @@ def load(store, sids, wait=True):
             a["sid"], a["vec"] = sid, np.frombuffer(p["vec"], np.float32).reshape(-1, 512) if p and p["vec"] else None
             a["photo"], a["full"] = (p and p["best"]) or a["product_img"], (p and p["source"]) or a["product_img"]
             a["score"] = (p and p["score"]) or 0.0
-            a.update(hints.get(a["seq"], {"heard": "", "printed": "", "sure": False, "said": []}))
+            a.update(hints.get(a["seq"], {"heard": "", "printed": "", "sure": False, "said": [], "ai": False}))
             lots.append(a)
         viewers += [int(r["value"]) for r in store.q(
             "SELECT value FROM readings WHERE session_id=? AND field='viewers' AND status='ok'", (sid,))]
@@ -275,6 +275,8 @@ def build(store, sids, costs=None, title="", box=None, wait=True):
     if any(p["auto"] for p in products):
         notes.append("Most names were read off the boxes by LiveScan. A name only means it was printed on the box, not that the item is "
                      "genuine. Type over any that are wrong.")
+    if any(a.get("ai") for a in data["lots"]):
+        notes.append("Some names came from Claude looking at the picture, and can be wrong. Type over any that are.")
     if any(not p["name"] for p in products):
         notes.append("Name your products to match them with what people ask for in chat.")
     if unclear:
