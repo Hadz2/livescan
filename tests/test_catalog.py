@@ -52,3 +52,22 @@ def test_box_names_group_lots_but_a_typed_name_wins():
     g = summary.group([a(printed="Burberry Her EDT", sure=True), a(printed="Burberry Her EDT", sure=True), a(label="my own name", printed="Burberry Her EDT", sure=True),
                        a(printed="Prada", sure=False), a()])
     assert [(x["name"], len(x["idx"]), x["auto"]) for x in g] == [("Burberry Her EDT", 2, True), ("my own name", 1, False), ("", 1, False), ("", 1, False)]
+
+
+def test_a_box_read_again_shows_its_new_name(tmp_path):
+    import json
+    from livescan import names, photos
+    from livescan.store import Store
+    from test_summary import fill
+    s = Store(tmp_path)
+    fill(s, [(57, None, ""), (50, None, "")])
+    s.x("INSERT INTO looks VALUES(1,1,3,NULL,'[]')")
+    s.x("INSERT INTO looks VALUES(1,2,3,NULL,'[]')")
+    w = photos.Worker([s], lambda: True)
+    assert not names.suggest(s, 1)[1]["printed"] and w.unread(s) == 2
+    text = json.dumps([[row("DAISY LOVE", .5), row("MARC JACOBS", .55), row("EAU SO SWEET", .6)]])
+    s.x("INSERT OR REPLACE INTO looks VALUES(1,1,?,NULL,?)", (-photos.VERSION, text))
+    for _ in range(2):
+        assert names.suggest(s, 1)[1]["printed"] == "Marc Jacobs Daisy Love Eau So Sweet"
+    assert w.unread(s) == 1 and len(w.todo(s)) == 2
+    s.close()

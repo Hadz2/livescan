@@ -6,6 +6,7 @@ import json
 import re
 from collections import Counter, defaultdict
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 from . import catalog, words
 
@@ -164,19 +165,24 @@ def _brand(texts):
     return next((k for k, v in n.most_common(1) if v > 1), "")
 
 
+@lru_cache(maxsize=5000)
+def _box(text):
+    """The name on one lot's box. Kept, so reading one more box doesn't mean matching every other box again."""
+    return catalog.name(json.loads(text))
+
+
 def suggest(store, sid):
     """{seq: {"heard", "printed", "said"}} for one scan. Worked out again only when something new was saved."""
-    s = store.q("SELECT (SELECT COALESCE(MAX(id),0) FROM speech WHERE session_id=?) a,(SELECT COUNT(*) FROM looks WHERE "
-                "session_id=?) b,(SELECT COALESCE(SUM(last_offset),0) FROM auctions WHERE session_id=?) c", (sid,) * 3)[0]
+    s = store.q("SELECT (SELECT COALESCE(MAX(id),0) FROM speech WHERE session_id=?) a,(SELECT COUNT(*)||':'||COALESCE(SUM(ver),0) FROM looks "
+                "WHERE session_id=?) b,(SELECT COALESCE(SUM(last_offset),0) FROM auctions WHERE session_id=?) c", (sid,) * 3)[0]
     key, stamp = (str(store.dir), store.demo, sid), (s["a"], s["b"], s["c"])
     if _cache.get(key, (None,))[0] == stamp:
         return _cache[key][1]
     lots = store.q("SELECT seq,first_offset,last_offset,end_offset FROM auctions WHERE session_id=?", (sid,))
     names, said = heard(lots, store.q("SELECT start,end,text FROM speech WHERE session_id=? ORDER BY start", (sid,)))
-    looks = {r["seq"]: json.loads(r["text"]) for r in store.q(
-        "SELECT seq,text FROM looks WHERE session_id=? AND text IS NOT NULL", (sid,))}
-    marks = printed(looks)
-    box = catalog.settle({q: catalog.name(shots) for q, shots in looks.items()})
+    raw = {r["seq"]: r["text"] for r in store.q("SELECT seq,text FROM looks WHERE session_id=? AND text IS NOT NULL", (sid,))}
+    marks = printed({q: json.loads(t) for q, t in raw.items()})
+    box = catalog.settle({q: dict(n) if (n := _box(t)) else None for q, t in raw.items()})        # settle() edits its input
     out = {}
     for a in lots:
         q, b = a["seq"], box.get(a["seq"])

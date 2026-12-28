@@ -3,6 +3,9 @@
 **0.2.0.** Milestone 1 runs on the Windows laptop. First real LIVE (Monitor 1, about 2 minutes): 3 confirmed wins and 1
 "needs review", and all 4 prices match their saved banners. Whether any win was missed is not known: no tally was kept.
 
+**0.11.1** fixes box names not showing up after an old scan was read again (`names.suggest` cached by row count only), and counts
+names left separately from photos left. The page now also refreshes itself when no scan was run since opening.
+
 **0.11.0** is for perfume and beauty sellers, after the first long real scan (110 minutes, 225 sales, no names, 72 minutes not counted).
 - `catalog.py` is a list of brands and products. Boxes are matched to it even with misread letters. On 71 pictures from that scan
   (one picture per lot, which were also used to write the rules, so expect less on a new seller) 60 lots gave 46 with a name.

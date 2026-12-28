@@ -222,6 +222,7 @@ class App:
         out["check"] = summary.check_rows(out["quality"])
         out["photos_ready"] = self.photos.ready
         out["photos_left"] = len(self.photos.todo(store)) if self.photos.ready and not self.photos.busy() else 0
+        out["names_left"] = self.photos.unread(store) if out["photos_left"] else 0
         return store, out
 
     def compare(self, q):

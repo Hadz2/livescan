@@ -306,6 +306,11 @@ class Worker(threading.Thread):
                        "AND p.seq=a.seq JOIN sessions n ON n.id=a.session_id WHERE COALESCE(p.ver,0)<? "
                        "AND n.ended_utc IS NOT NULL ORDER BY a.session_id DESC, a.seq", (VERSION,))
 
+    def unread(self, store):
+        """Lots whose boxes haven't been read yet. The rest of the studying only groups lookalikes."""
+        return store.q("SELECT COUNT(*) n FROM auctions a LEFT JOIN looks p ON p.session_id=a.session_id AND p.seq=a.seq "
+                       "JOIN sessions n ON n.id=a.session_id WHERE COALESCE(p.ver,0) NOT IN (?,?) AND n.ended_utc IS NOT NULL", (VERSION, -VERSION))[0]["n"]
+
     def one(self, store, sid, seq, go, last=False):
         """One bad picture must not stop the rest."""
         try:
