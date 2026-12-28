@@ -87,8 +87,9 @@ def _words(s):
     return "".join(ch if ch.isalnum() else " " for ch in s.lower()).split()
 
 
-def load(store, sids):
-    """Everything saved for these scans: lots with photos, viewer counts and chat."""
+def load(store, sids, wait=True):
+    """Everything saved for these scans: lots with photos, viewer counts and chat. wait=False: use the names worked out so far."""
+    named = True
     lots, minutes, gaps, viewers, asks = [], 0.0, 0.0, [], []
     for sid in sids:
         s = store.q("SELECT * FROM sessions WHERE id=?", (sid,))[0]
@@ -97,7 +98,8 @@ def load(store, sids):
                         (s["last_offset"], sid))[0]["g"] / 60
         ph = {p["seq"]: p for p in store.q("SELECT p.*,l.score FROM photos p LEFT JOIN looks l ON l.session_id=p.session_id "
                                            "AND l.seq=p.seq WHERE p.session_id=?", (sid,))}
-        hints = names.suggest(store, sid)
+        hints, done = (names.suggest(store, sid), True) if wait else names.glance(store, sid)
+        named = named and done
         for a in reversed(store.auctions(sid)):
             p = ph.get(a["seq"])
             a["sid"], a["vec"] = sid, np.frombuffer(p["vec"], np.float32).reshape(-1, 512) if p and p["vec"] else None
@@ -108,7 +110,7 @@ def load(store, sids):
         viewers += [int(r["value"]) for r in store.q(
             "SELECT value FROM readings WHERE session_id=? AND field='viewers' AND status='ok'", (sid,))]
         asks += store.q("SELECT session_id,offset,text,keywords,kind,words,avoid FROM requests WHERE session_id=? ORDER BY id", (sid,))
-    return {"lots": [a for a in lots if a["outcome"] not in SET_ASIDE], "aside": [a for a in lots if a["outcome"] in SET_ASIDE], "watched": max(0.0, minutes - gaps), "gaps": gaps,
+    return {"named": named, "lots": [a for a in lots if a["outcome"] not in SET_ASIDE], "aside": [a for a in lots if a["outcome"] in SET_ASIDE], "watched": max(0.0, minutes - gaps), "gaps": gaps,
             "viewers": viewers, "asks": asks}
 
 
@@ -165,8 +167,8 @@ def quality(store, sids, data):
         "why": sorted(why.items(), key=lambda w: -w[1]), "tested": accuracy.latest(store.root)}
 
 
-def build(store, sids, costs=None, title="", box=None):
-    data, notes = load(store, sids), []
+def build(store, sids, costs=None, title="", box=None, wait=True):
+    data, notes = load(store, sids, wait), []
     lots, watched, gaps, viewers, asks = (data[k] for k in ("lots", "watched", "gaps", "viewers", "asks"))
     wins = [a for a in lots if a["outcome"] == "win"]
     prices = [a["final_price"] for a in wins]
@@ -286,7 +288,7 @@ def build(store, sids, costs=None, title="", box=None):
         costs_out = {**costs, "median": ceiling(mid, costs), "p25": ceiling(cut, costs), "p25_price": round(cut),
                      "products": [{"title": p["title"], "wins": p["wins"], "price": round(p["median"]),
                                    "max": ceiling(p["median"], costs)} for p in products if p["wins"]][:20]}
-    return {
+    return {"named": data["named"], 
         "title": title, "short": say, "notes": notes, "small": small, "wins": len(wins), "watched": round(watched, 1),
         "missed": round(gaps, 1), "median": mid, "mean": sum(prices) / len(prices) if prices else None,
         "low": min(prices) if prices else None, "high": max(prices) if prices else None, "total": sum(prices),

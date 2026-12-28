@@ -3,7 +3,9 @@
 A suggestion is never treated as the real name until the user accepts it. Raw words are kept as they were read.
 """
 import json
+import logging
 import re
+import threading
 from collections import Counter, defaultdict
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -171,11 +173,43 @@ def _box(text):
     return catalog.name(json.loads(text))
 
 
+_one, _busy = threading.Lock(), set()
+
+
+def glance(store, sid):
+    """(names so far, whether that's all of them) without waiting. Anything missing is worked out in the background."""
+    key, stamp = _stamp(store, sid)
+    old = _cache.get(key)
+    if old and old[0] == stamp:
+        return old[1], True
+    if key not in _busy:
+        _busy.add(key)
+
+        def work():
+            try:
+                suggest(store, sid)
+            except Exception:
+                logging.getLogger("livescan").exception("could not name the lots")
+            finally:
+                _busy.discard(key)
+        threading.Thread(target=work, daemon=True).start()
+    return old[1] if old else {}, False
+
+
 def suggest(store, sid):
-    """{seq: {"heard", "printed", "said"}} for one scan. Worked out again only when something new was saved."""
+    with _one:                                                   # two pages asking at once share the work
+        return _suggest(store, sid)
+
+
+def _stamp(store, sid):
     s = store.q("SELECT (SELECT COALESCE(MAX(id),0) FROM speech WHERE session_id=?) a,(SELECT COUNT(*)||':'||COALESCE(SUM(ver),0) FROM looks "
                 "WHERE session_id=?) b,(SELECT COALESCE(SUM(last_offset),0) FROM auctions WHERE session_id=?) c", (sid,) * 3)[0]
-    key, stamp = (str(store.dir), store.demo, sid), (s["a"], s["b"], s["c"])
+    return (str(store.dir), store.demo, sid), (s["a"], s["b"], s["c"])
+
+
+def _suggest(store, sid):
+    """{seq: {"heard", "printed", "said"}} for one scan. Worked out again only when something new was saved."""
+    key, stamp = _stamp(store, sid)
     if _cache.get(key, (None,))[0] == stamp:
         return _cache[key][1]
     lots = store.q("SELECT seq,first_offset,last_offset,end_offset FROM auctions WHERE session_id=?", (sid,))

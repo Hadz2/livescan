@@ -218,7 +218,7 @@ class App:
             title = f"LIVE summary: {r[0]['seller'] or 'seller not set'}, {local(r[0]['started_utc'])}"
         if self.pick_store(True) is store:
             title = "DEMO " + title
-        out = summary.build(store, sids, self.costs(q), title, self.box(q))
+        out = summary.build(store, sids, self.costs(q), title, self.box(q), wait=False)
         out["check"] = summary.check_rows(out["quality"])
         out["photos_ready"] = self.photos.ready
         out["photos_left"] = len(self.photos.todo(store)) if self.photos.ready and not self.photos.busy() else 0
@@ -274,13 +274,14 @@ class App:
         wins = [a["final_price"] for a in rows if a["outcome"] == "win"]
         secs = st.q("SELECT COALESCE(SUM(COALESCE(end,?)-start),0) g FROM gaps WHERE session_id=?",
                     (next((s["last_offset"] for s in sessions if s["id"] == sid), 0), sid or 0))[0]["g"]
-        return {"sessions": sessions, "sid": sid, "auctions": rows[:300],
+        hints, named = names.glance(st, sid) if sid else ({}, True)
+        return {"named": named, "sessions": sessions, "sid": sid, "auctions": rows[:300],
                 "wins": len(wins), "bid_total": sum(wins), "mean": sum(wins) / len(wins) if wins else None,
                 "review": sum(a["outcome"] in ("probable", "unresolved") for a in rows), "gap_seconds": round(secs, 1),
                 "gaps": st.q("SELECT start,end,reason FROM gaps WHERE session_id=? ORDER BY id", (sid or 0,)),
                 "requests": st.q("SELECT offset,last_offset,text,keywords FROM requests WHERE session_id=? AND kind IN ('request','restock','alternative') "
                                  "ORDER BY id DESC LIMIT 100", (sid or 0,)),
-                "hints": {str(k): (v["printed"] or v["heard"]) + ("" if v["sure"] else "?") for k, v in names.suggest(st, sid).items() if v["printed"] or v["heard"]} if sid else {},
+                "hints": {str(k): (v["printed"] or v["heard"]) + ("" if v["sure"] else "?") for k, v in hints.items() if v["printed"] or v["heard"]},
                 "best": {str(r["seq"]): r["source"] for r in st.q(
                     "SELECT seq,best source FROM photos WHERE session_id=? AND best IS NOT NULL", (sid or 0,))}}
 

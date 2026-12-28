@@ -71,3 +71,26 @@ def test_a_box_read_again_shows_its_new_name(tmp_path):
         assert names.suggest(s, 1)[1]["printed"] == "Marc Jacobs Daisy Love Eau So Sweet"
     assert w.unread(s) == 1 and len(w.todo(s)) == 2
     s.close()
+
+
+def test_the_scan_list_never_waits_for_names(tmp_path, monkeypatch):
+    import threading, time
+    from livescan import names
+    from livescan.store import Store
+    from test_summary import fill
+    s, hold = Store(tmp_path), threading.Event()
+    fill(s, [(57, None, "")])
+    s.x("INSERT INTO looks VALUES(1,1,4,NULL,'[[[\"VERSACE\",0.99,0.5,0.5,0.08],[\"DYLAN TURQUOISE\",0.99,0.5,0.55,0.04]]]')")
+    real, calls = names.catalog.name, []
+    monkeypatch.setattr(names.catalog, "name", lambda shots: (calls.append(1), hold.wait(10), real(shots))[2])
+    names._box.cache_clear()
+    t = time.monotonic()
+    assert names.glance(s, 1) == ({}, False) and names.glance(s, 1) == ({}, False) and time.monotonic() - t < 1
+    hold.set()
+    for _ in range(100):
+        got, done = names.glance(s, 1)
+        if done:
+            break
+        time.sleep(.05)
+    assert done and got[1]["printed"] == "Versace Dylan Turquoise" and len(calls) == 1
+    s.close()

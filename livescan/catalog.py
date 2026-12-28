@@ -6,6 +6,7 @@ A product starting with ~ is an everyday word, so it only counts when the brand 
 only for boxes: how the printing tends to be misread, or other words printed on that box. It also needs the brand.
 """
 import re
+from collections import Counter
 from difflib import SequenceMatcher
 from functools import lru_cache
 
@@ -208,6 +209,11 @@ FOLD = str.maketrans({"g": "c", "0": "o", "q": "o", "l": "i", "1": "i", "j": "i"
 PLAIN = re.compile(r"(la)?[ec]?aude?pa?r[ef]?[eu][mn]e?|eau?d?e?to[il]+e?t+e|vaporisateur|naturalspray|naturaispray|madeinitaly")
 
 
+@lru_cache(maxsize=None)
+def _letters(k):
+    return tuple(Counter(k).items())
+
+
 @lru_cache(maxsize=50000)
 def _in(k, text, floor=.86):
     """How well a spelling shows up inside one piece of text, 0 to 1. Long ones may have letters misread."""
@@ -217,16 +223,19 @@ def _in(k, text, floor=.86):
     k, text = k.translate(FOLD), text.translate(FOLD)
     if k in text:
         return 1.0
-    if len(k) < 6 or len(text) < len(k) - 1:
+    if len(k) < 6 or len(text) < len(k) - 1 or floor >= 1:
+        return 0.0
+    # Letters the two share anywhere cap how alike they can be, so most pairs are ruled out without comparing them.
+    if 2 * sum(min(n, text.count(c)) for c, n in _letters(k)) < floor * (2 * len(k) - 1):
         return 0.0
     best, have, sm = 0.0, set(k), SequenceMatcher(None, "", k, autojunk=False)
     for size in (len(k) - 1, len(k), len(k) + 1):
         for at in range(max(1, len(text) - size + 1)):
             part = text[at:at + size]
-            if len(have & set(part)) >= .6 * len(have):
+            need = max(floor, best) * (len(k) + len(part))
+            if len(have & set(part)) >= .6 * len(have) and 2 * sum(min(n, part.count(c)) for c, n in _letters(k)) >= need - 1e-9:
                 sm.set_seq1(part)
-                if sm.quick_ratio() >= max(floor, best):
-                    best = max(best, sm.ratio())
+                best = max(best, sm.ratio())
     return best if best >= floor else 0.0
 
 
