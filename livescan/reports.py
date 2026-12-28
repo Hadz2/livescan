@@ -2,12 +2,10 @@
 
 Buyers appear as codes only. The files stay on this PC.
 """
-import io
 import json
 import logging
 import threading
 import time
-import zipfile
 
 from . import __version__, insights, summary
 
@@ -30,42 +28,36 @@ def write(store, sid, folder, stamp):
     (folder / "summary.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")   # last: marks it done
 
 
-def ready(store, sid, folder):
-    """Make the report now if the photos are still being studied. Its stamp makes the full one replace it later."""
-    if (folder / "summary.json").exists():
-        return
-    s = store.q("SELECT ended_utc FROM sessions WHERE id=? AND mode!='import'", (sid,))
+def pack(store, sid, everything=None):
+    """(file name, one page to drop into a Claude chat): the summary, every lot with its picture, and the numbers. Buyers are codes.
+
+    Made on the spot, so it never has to wait for the photos.
+    """
+    s = store.q("SELECT s.*,l.name seller FROM sessions s LEFT JOIN sellers l ON l.id=s.seller_id WHERE s.id=? AND mode!='import'", (sid,))
     if not s:
         raise ValueError("That scan doesn't exist.")
     if not s[0]["ended_utc"]:
         raise ValueError("This scan is still running. Press Stop first.")
-    write(store, sid, folder, "early, photos not finished")
-
-
-def pack(store, sid, folder):
-    """One zip to drop into a Claude chat: the report plus pages of lot pictures. Buyers are codes."""
-    import cv2
-    import numpy as np
-    lots = summary.load(store, [sid])["lots"]
-    buf, cell = io.BytesIO(), 230
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in [*sorted(folder.glob("*.*")), folder.parent / "all-scans.json"]:
-            if f.is_file():
-                z.write(f, f.name)
-        shown = [(a, i) for a in lots if a["photo"] and (i := cv2.imread(str(store.img / a["photo"]))) is not None]
-        for page in range(0, len(shown), 42):
-            part = shown[page:page + 42]
-            sheet = np.full((-(-len(part) // 6) * (cell + 26), 6 * cell, 3), 255, np.uint8)
-            for n, (a, img) in enumerate(part):
-                y, x = n // 6 * (cell + 26), n % 6 * cell
-                f = (cell - 6) / max(img.shape[:2])
-                img = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)[:cell - 6, :cell - 6]
-                sheet[y + 24:y + 24 + img.shape[0], x:x + img.shape[1]] = img
-                price = f" ${a['final_price'] / 100:g}" if a["final_price"] is not None else ""
-                cv2.putText(sheet, f"seq {a['seq']} lot {a['lot'] or '?'}{price}", (x + 2, y + 17), cv2.FONT_HERSHEY_SIMPLEX, .48,
-                            (0, 0, 0), 1, cv2.LINE_AA)
-            z.writestr(f"pictures-{page // 42 + 1}.jpg", cv2.imencode(".jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes())
-    return buf.getvalue()
+    who = s[0]["seller"] or "seller not set"
+    out = summary.build(store, [sid], title=f"LIVE summary: {who}, scan {sid}")
+    for p in out["buyers"]["top"] + out["buyers"]["lost"]:
+        p.pop("name", None)
+    left = store.q("SELECT COUNT(*) n FROM auctions a LEFT JOIN looks l ON l.session_id=a.session_id AND l.seq=a.seq "
+                   "WHERE a.session_id=? AND l.text IS NULL", (sid,))[0]["n"]
+    if left:
+        out["notes"].insert(0, f"LiveScan hadn't read the boxes of {left} lots yet when this was saved.")
+    data = summary.load(store, [sid])
+    lots = sorted(data["lots"] + data["aside"], key=lambda a: a["seq"])
+    keep = ("seq", "lot", "outcome", "state", "first_offset", "end_offset", "start_price", "last_bid", "win_price", "final_price", "label",
+            "printed", "sure", "heard", "winner_tag", "shipping", "flags", "said")
+    extra = {"version": __version__, "scan": {k: s[0][k] for k in ("id", "seller", "started_utc", "ended_utc", "last_offset", "status", "note")},
+             "pauses": store.q("SELECT start,end,reason FROM gaps WHERE session_id=? ORDER BY id", (sid,)), "quality": out["quality"],
+             "lots": [{k: a[k] for k in keep} for a in lots],
+             "chat": [[round(q["offset"]), q["text"], q["kind"], q["keywords"]] for q in data["asks"] if q["kind"] not in ("notice", "spam")],
+             "viewers": store.q("SELECT CAST(offset/60 AS INTEGER) minute,ROUND(AVG(CAST(value AS REAL))) viewers FROM readings WHERE session_id=? "
+                                "AND field='viewers' AND status='ok' GROUP BY 1", (sid,)), "all_scans": everything}
+    name = "".join(c if c.isalnum() else "-" for c in who.lower()).strip("-")[:40] or "scan"
+    return f"livescan-{name}-{sid}.html", summary.page(store, out, lots, extra)
 
 
 class Reports(threading.Thread):

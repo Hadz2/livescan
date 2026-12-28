@@ -92,7 +92,8 @@ def test_queue_keeps_banners(ocr, store, frames):
         p._queue_card(canon[2], card(canon[2]), 0)
         for i in range(60):
             p._queue_card(canon[1], card(canon[1]), 1 + i)
-    assert len(p.cards) == 12 and p.stats["missed"] == 49
+    assert len(p.cards) == 4 and p.stats["missed"] == 0 and p.stats["merged"] == 57
+    assert p.cards[-1]["t"] == 60                                         # the newest bid is the one that gets read
     assert sum(j["banner"] for j in p.cards) == 1
 
 

@@ -14,13 +14,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from . import catalog
+
 log = logging.getLogger("livescan")
 MODEL = Path(__file__).resolve().parent.parent / "models" / "photo-match.onnx"
 URL = ("https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/"
        "6b7c523703ae26e39be4b03774966f8571c7f523/onnx/vision_model_quantized.onnx")
 SHA256 = "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299"
 MEAN = np.array([.48145466, .4578275, .40821073], np.float32)
-VERSION = 3           # raise this to have saved photos studied again
+VERSION = 4           # raise this to have saved photos studied again
 STD = np.array([.26862954, .26130258, .27577711], np.float32)
 
 
@@ -229,6 +231,26 @@ def usual_spots(matcher, store, sid):
     return np.mean(best, axis=0) if len(best) >= 3 else None
 
 
+def read_text(store, sid, seq, back, ocr):
+    """Read the words on the two sharpest pictures of a lot, and a third if the name still isn't clear. Fast, and done first."""
+    from .pipeline import sharpness
+    seen = [i for f in shots_of(store.img / str(sid), seq) if f.exists() and (i := cv2.imread(str(f))) is not None and min(i.shape[:2]) >= 60]
+    text = []
+    for img in sorted(seen, key=lambda i: -sharpness(i))[:3]:
+        if len(text) == 2 and (n := catalog.name(text)) and n["sure"]:
+            break
+        h, w = img.shape[:2]
+        f = max(1.0, 900 / w)
+        big = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_CUBIC) if f > 1 else img
+        sign, found = on_sign(img, back), ocr.find(big)
+        chat = chat_rows(found, w * f, h * f)
+        text.append([[t, round(c, 2), round((x0 + x1) / 2 / f / w, 3), round((y0 + y1) / 2 / f / h, 3), round((y1 - y0) / f / w, 3)]
+                     for i, (t, c, x0, y0, x1, y1) in enumerate(found)
+                     if i not in chat and not sign(x0 / f, y0 / f, x1 / f, y1 / f)])
+    old = store.q("SELECT score FROM looks WHERE session_id=? AND seq=?", (sid, seq))
+    store.x("INSERT OR REPLACE INTO looks VALUES(?,?,?,?,?)", (sid, seq, -VERSION, old[0]["score"] if old else None, json.dumps(text)))
+
+
 def analyse(matcher, store, sid, seq, back=None, ocr=None, usual=None):
     """Choose the best shot of a lot, zoom in on the item, read any words on it and store its fingerprint."""
     from .pipeline import sharpness
@@ -257,19 +279,9 @@ def analyse(matcher, store, sid, seq, back=None, ocr=None, usual=None):
                 r[0], r[2] = score, crop
         r[0] += .025 * r[5] / top             # the sharpest of the pictures that show the item well
     seen.sort(key=lambda r: -r[0])
-    text = None
-    if ocr:
-        text = []
-        for r in seen[:3]:
-            h, w = r[4].shape[:2]
-            f = max(1.0, 900 / w)
-            big = cv2.resize(r[4], None, fx=f, fy=f, interpolation=cv2.INTER_CUBIC) if f > 1 else r[4]
-            sign = on_sign(r[4], back)
-            found = ocr.find(big)
-            chat = chat_rows(found, w * f, h * f)
-            text.append([[t, round(c, 2), round((x0 + x1) / 2 / f / w, 3), round((y0 + y1) / 2 / f / h, 3)]
-                         for i, (t, c, x0, y0, x1, y1) in enumerate(found)
-                         if i not in chat and not sign(x0 / f, y0 / f, x1 / f, y1 / f)])
+    if ocr and not store.q("SELECT 1 FROM looks WHERE session_id=? AND seq=? AND ver=?", (sid, seq, -VERSION)):
+        read_text(store, sid, seq, back, ocr)
+    text = store.q("SELECT text FROM looks WHERE session_id=? AND seq=?", (sid, seq)) if ocr else []
     crop = f"{seq:05d}-best.jpg"
     cv2.imwrite(str(folder / crop), tidy(seen[0][2]), [cv2.IMWRITE_JPEG_QUALITY, 90])
     # Lookalikes are matched on the wider view, which the likeness limits were measured on.
@@ -277,7 +289,7 @@ def analyse(matcher, store, sid, seq, back=None, ocr=None, usual=None):
     store.x("INSERT OR REPLACE INTO photos VALUES(?,?,?,?,?)",
             (sid, seq, vec.tobytes(), f"{sid}/{crop}", f"{sid}/{seen[0][3]}"))
     store.x("INSERT OR REPLACE INTO looks VALUES(?,?,?,?,?)",
-            (sid, seq, VERSION, seen[0][0], json.dumps(text) if text is not None else None))
+            (sid, seq, VERSION, seen[0][0], text[0]["text"] if text else None))
 
 
 class Worker(threading.Thread):
@@ -294,6 +306,16 @@ class Worker(threading.Thread):
                        "AND p.seq=a.seq JOIN sessions n ON n.id=a.session_id WHERE COALESCE(p.ver,0)<? "
                        "AND n.ended_utc IS NOT NULL ORDER BY a.session_id DESC, a.seq", (VERSION,))
 
+    def one(self, store, sid, seq, go, last=False):
+        """One bad picture must not stop the rest."""
+        try:
+            go()
+        except Exception:
+            log.exception("could not study lot %s of scan %s", seq, sid)
+            if last:
+                store.x("INSERT OR IGNORE INTO photos(session_id,seq) VALUES(?,?)", (sid, seq))
+                store.x("INSERT OR REPLACE INTO looks VALUES(?,?,?,NULL,NULL)", (sid, seq, VERSION))
+
     def run(self):
         matcher = None
         while True:
@@ -303,16 +325,26 @@ class Worker(threading.Thread):
                 continue
             try:
                 jobs = [(s, r) for s in self.stores for r in self.todo(s)]
-                self.left, backs = len(jobs), {}
-                for store, r in jobs:
-                    if self.busy():
-                        break
-                    matcher = matcher or Matcher()
-                    if (store, r["s"]) not in backs:
-                        backs = {(store, r["s"]): (scan_background(store, r["s"]), usual_spots(matcher, store, r["s"]))}
-                    back, usual = backs[store, r["s"]]
-                    analyse(matcher, store, r["s"], r["q"], back, self.ocr(), usual)
-                    self.left -= 1
+                self.left = len(jobs)
+                for store in self.stores:
+                    for sid in dict.fromkeys(r["s"] for s, r in jobs if s is store):
+                        lots = [r["q"] for s, r in jobs if s is store and r["s"] == sid]
+                        matcher = matcher or Matcher()
+                        back = scan_background(store, sid)
+                        have = {r["seq"] for r in store.q("SELECT seq FROM looks WHERE session_id=? AND ver=?", (sid, -VERSION))}
+                        for q in lots:                            # names first, so a new scan makes sense within minutes
+                            if self.busy():
+                                break
+                            if q not in have:
+                                self.one(store, sid, q, lambda: read_text(store, sid, q, back, self.ocr()))
+                        if self.busy():
+                            break
+                        usual = usual_spots(matcher, store, sid)
+                        for q in lots:
+                            if self.busy():
+                                break
+                            self.one(store, sid, q, lambda: analyse(matcher, store, sid, q, back, self.ocr(), usual), last=True)
+                            self.left -= 1
             except Exception:
                 log.exception("photo matching failed")
                 self.ready = False

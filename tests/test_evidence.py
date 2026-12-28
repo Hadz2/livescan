@@ -15,23 +15,26 @@ def test_banner_read_several_times_and_extra_pictures_kept(ocr, store, frames):
     assert store.q("SELECT 1 FROM readings WHERE session_id=? AND field='phone_width'", (sid,))
 
 
-def test_report_can_be_saved_before_photos_are_studied(tmp_path):
-    import io, json, zipfile
+def test_one_file_for_claude_works_before_photos_are_studied(tmp_path):
+    import json, re
     import cv2, numpy as np, pytest
     from livescan import reports
     from livescan.store import Store
     from test_summary import fill
-    s, folder = Store(tmp_path), tmp_path / "reports" / "scan-1"
+    s = Store(tmp_path)
     running = s.start("live", "x")
     with pytest.raises(ValueError, match="still running"):
-        reports.ready(s, running, folder)
+        reports.pack(s, running)
     fill(s, [(5, None, ""), (6, None, "")])
     sid = running + 1
-    f = s.save_image(sid, 1, "product", cv2.imencode(".jpg", np.full((90, 90, 3), 200, np.uint8))[1].tobytes())
+    f = s.save_image(sid, 1, "product", cv2.imencode(".jpg", np.full((900, 900, 3), 200, np.uint8))[1].tobytes())
     s.x("UPDATE auctions SET product_img=? WHERE session_id=? AND seq=1", (f, sid))
-    reports.ready(s, sid, folder)
-    z = zipfile.ZipFile(io.BytesIO(reports.pack(s, sid, folder)))
-    assert {"summary.json", "lots.csv", "pictures-1.jpg"} <= set(z.namelist())
-    got = json.loads(z.read("summary.json"))
-    assert got["wins"] == 2 and got["stamp"].startswith("early")         # so the full report replaces it later
+    s.gap(sid, 1000.0, "frozen")
+    s.x("INSERT INTO requests(session_id,offset,last_offset,text,kind,keywords,words,avoid) VALUES(?,1,1,'</script><b>hi','request','','hi','')", (sid,))
+    name, page = reports.pack(s, sid)
+    page = page.decode()
+    data = json.loads(re.search(r'id="data">(.*?)</script>', page, re.S)[1])
+    assert name.startswith("livescan-") and name.endswith(".html") and [a["final_price"] for a in data["lots"]] == [500, 600]
+    assert "hadn't read the boxes of 2 lots" in page.replace("&#x27;", "'") and "image/jpeg;base64" in page and "</script><b>" not in page
+    assert "the picture was frozen" in page and "until you pressed Stop" in page
     s.close()

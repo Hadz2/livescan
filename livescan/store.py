@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS gaps(id INTEGER PRIMARY KEY, session_id INTEGER, star
 CREATE TABLE IF NOT EXISTS calibrations(key TEXT PRIMARY KEY, box TEXT, regions TEXT, manual INTEGER, utc TEXT);
 """
 SELLERS = []          # filled in by the user on the Settings tab
-CHAT_RULES = "2"      # raise this to have saved chat sorted again. The messages themselves never change
+CHAT_RULES = "3"      # raise this to have saved chat sorted again. The messages themselves never change
 OUTCOME = {"confirmed": "win", "unsold": "no_sale"}
 CATEGORIES = ["Squishies", "Fragrance", "Makeup", "Clothing", "Electronics", "Other"]
 

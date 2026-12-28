@@ -1,12 +1,14 @@
 """Plain-English summary of one LIVE or of every scan. Everything here is counted from saved readings."""
 import base64
 import html
+import json
 import re
 import statistics as st
 
+import cv2
 import numpy as np
 
-from . import accuracy, buyers, names, words
+from . import accuracy, buyers, catalog, names, words
 from .readers import money
 
 ALIKE = 0.85          # same squishy scored 0.87-0.91 in real frames, different ones 0.69-0.78
@@ -49,13 +51,21 @@ def group(lots):
     if len(lots) > MOST_PHOTOS:
         lots = [{**a, "vec": None} for a in lots[:-MOST_PHOTOS]] + lots[-MOST_PHOTOS:]
     raw, cen = _similar(lots)
+    # A name typed by the user comes first, then one clearly printed on the box.
+    label = [a["label"].strip() or (a.get("printed", "") if a.get("sure") else "") for a in lots]
     groups = {}
-    for i, a in enumerate(lots):
-        if a["label"].strip():
-            groups.setdefault(a["label"].strip().lower(), []).append(i)
-    out = [{"name": lots[m[0]]["label"].strip(), "idx": list(m), "guessed": []} for m in groups.values()]
-    loose = [i for i, a in enumerate(lots) if not a["label"].strip()]
-    ok = lambda i, m: raw[i, m].min() >= ALIKE and cen[i, m].min() >= ALIKE_CENTRED
+    for i, n in enumerate(label):
+        if n:
+            groups.setdefault(n.lower(), []).append(i)
+    out = [{"name": next((lots[i]["label"].strip() for i in m if lots[i]["label"].strip()), label[m[0]]), "idx": list(m), "guessed": [],
+            "auto": not any(lots[i]["label"].strip() for i in m)} for m in groups.values()]
+    loose = [i for i, n in enumerate(label) if not n]
+
+    def ok(i, m):
+        mine, theirs = set(_words(lots[i].get("printed", ""))), set(_words(label[m[0]]))
+        if mine and theirs and not mine & theirs:                 # the box says something else, however alike they look
+            return False
+        return raw[i, m].min() >= ALIKE and cen[i, m].min() >= ALIKE_CENTRED
     for i in loose:
         fits = [(raw[i, [j for j in g["idx"] if j not in g["guessed"]] or g["idx"]].mean(), g)
                 for g in out if ok(i, g["idx"])]
@@ -64,7 +74,7 @@ def group(lots):
             g["idx"].append(i)
             g["guessed"].append(i)
         else:
-            out.append({"name": "", "idx": [i], "guessed": []})
+            out.append({"name": "", "idx": [i], "guessed": [], "auto": False})
     return out
 
 
@@ -93,7 +103,7 @@ def load(store, sids):
             a["sid"], a["vec"] = sid, np.frombuffer(p["vec"], np.float32).reshape(-1, 512) if p and p["vec"] else None
             a["photo"], a["full"] = (p and p["best"]) or a["product_img"], (p and p["source"]) or a["product_img"]
             a["score"] = (p and p["score"]) or 0.0
-            a.update(hints.get(a["seq"], {"heard": "", "printed": "", "said": []}))
+            a.update(hints.get(a["seq"], {"heard": "", "printed": "", "sure": False, "said": []}))
             lots.append(a)
         viewers += [int(r["value"]) for r in store.q(
             "SELECT value FROM readings WHERE session_id=? AND field='viewers' AND status='ok'", (sid,))]
@@ -117,8 +127,15 @@ def quality(store, sids, data):
     wins = [a for a in lots if a["outcome"] == "win"]
     held = [a for a in lots if a["outcome"] not in ("win", "no_sale", "opening", "bidding", "close_pending")]
     marks = ",".join("?" * len(sids))
+    lost = {}
+    for r in store.q(f"SELECT g.reason,COALESCE(g.end,s.last_offset)-g.start n,g.start,g.end,s.last_offset z FROM gaps g JOIN sessions s "
+                     f"ON s.id=g.session_id WHERE g.session_id IN ({marks})", tuple(sids)):
+        x = lost.setdefault(r["reason"], [0.0, 0, None])
+        x[0], x[1] = x[0] + r["n"], x[1] + 1
+        if len(sids) == 1 and (r["end"] is None or r["end"] >= r["z"] - 2) and r["n"] > 120:
+            x[2] = r["start"]
     extra = {r["field"]: r["n"] for r in store.q(
-        f"SELECT field,SUM(CAST(value AS REAL)) n FROM readings WHERE field='missed_frames' AND session_id IN ({marks}) GROUP BY field", tuple(sids))}
+        f"SELECT field,SUM(CAST(value AS REAL)) n FROM readings WHERE field IN ('missed_frames','merged_frames') AND session_id IN ({marks}) GROUP BY field", tuple(sids))}
     width = store.q(f"SELECT MIN(CAST(value AS INTEGER)) w FROM readings WHERE field='phone_width' AND session_id IN ({marks})", tuple(sids))[0]["w"]
     why = {}
     for a in held:
@@ -134,7 +151,7 @@ def quality(store, sids, data):
     looked = [a for a in wins if a["reads"]]
     of = lambda n, d: [n, d]
     return {
-        "watched": round(data["watched"], 1), "length": round(total, 1), "missed_frames": int(extra["missed_frames"]) if "missed_frames" in extra else None,
+        "merged_frames": int(extra.get("merged_frames", 0)), "watched": round(data["watched"], 1), "length": round(total, 1), "missed_frames": int(extra["missed_frames"]) if "missed_frames" in extra else None,
         "phone_width": width, "records": len(lots) + len(aside), "confirmed": len(wins), "probable": sum(a["outcome"] == "probable" for a in lots),
         "unresolved": sum(a["outcome"] != "probable" for a in held), "unsold": sum(a["outcome"] == "no_sale" for a in lots),
         "giveaway": sum(a["outcome"] == "giveaway" for a in aside), "duplicate": sum(a["outcome"] == "duplicate" for a in aside),
@@ -144,6 +161,7 @@ def quality(store, sids, data):
         "buyer": of(sum(bool(a["winner_tag"]) for a in wins), len(wins)), "buyer_doubt": sum("buyer" in a["doubts"] for a in wins),
         "photo": of(sum(bool(a["photo"]) for a in wins), len(wins)), "product_doubt": sum("product" in a["doubts"] for a in wins),
         "named": of(sum(bool(a["label"]) for a in wins), len(wins)), "lot_number": of(sum(bool(a["lot"]) for a in wins), len(wins)),
+        "lost": sorted(([k, *v] for k, v in lost.items() if v[0] >= 5), key=lambda v: -v[1]),
         "why": sorted(why.items(), key=lambda w: -w[1]), "tested": accuracy.latest(store.root)}
 
 
@@ -162,7 +180,7 @@ def build(store, sids, costs=None, title="", box=None):
         clear = sorted((a for a in members if a["photo"]), key=lambda a: -a["score"])      # clearest picture first
         lead = clear[0] if clear else members[0]
         products.append({
-            "name": g["name"], "maybe": [] if g["name"] else names.agree(members), "photo": lead["photo"], "lots": [[a["sid"], a["seq"]] for a in members],
+            "name": g["name"], "auto": g["auto"], "maybe": [] if g["name"] else names.agree(members), "photo": lead["photo"], "lots": [[a["sid"], a["seq"]] for a in members],
             "photos": [a["photo"] for a in clear][:8], "full": [a["full"] for a in clear][:8], "guessed": len(g["guessed"]),
             "seen": len(members), "wins": len(won), "median": st.median(won) if won else None,
             "low": min(won) if won else None, "high": max(won) if won else None, "total": sum(won),
@@ -199,7 +217,7 @@ def build(store, sids, costs=None, title="", box=None):
     marks = ",".join("?" * len(sids))
     before = store.q(f"SELECT r.text,r.words FROM requests r JOIN sessions s ON s.id=r.session_id WHERE s.mode!='import' "
                      f"AND r.words IS NOT NULL AND r.kind NOT IN ('notice','spam','unwanted') AND r.session_id NOT IN ({marks}) ORDER BY r.id DESC LIMIT 20000", tuple(sids))
-    trend = words.trending([q for q in asks if q["words"] and q["kind"] not in ("notice", "spam", "unwanted")], store.keywords(), before)
+    trend = words.trending([q for q in asks if q["words"] and q["kind"] not in ("notice", "spam", "unwanted")], [*store.keywords(), *catalog.NAMES], before)
     other = [q["text"] for q in asks if q["kind"] == "request" and not q["keywords"]][-15:]
     kinds = {k: [q["text"] for q in asks if q["kind"] == k][-8:] for k in KIND_NAMES}
 
@@ -252,6 +270,9 @@ def build(store, sids, costs=None, title="", box=None):
                      "typing the right name on the lot.")
     if any(p["maybe"] for p in products):
         notes.append("Names marked (check) were read off the item or heard from the host, and can be wrong.")
+    if any(p["auto"] for p in products):
+        notes.append("Most names were read off the boxes by LiveScan. A name only means it was printed on the box, not that the item is "
+                     "genuine. Type over any that are wrong.")
     if any(not p["name"] for p in products):
         notes.append("Name your products to match them with what people ask for in chat.")
     if unclear:
@@ -275,11 +296,17 @@ def build(store, sids, costs=None, title="", box=None):
         "free_shipping": [sum(a["shipping"] == "free" for a in wins), sum(a["shipping"] is not None for a in wins)],
         "lot_seconds": round(st.median(lengths)) if lengths else None,
         "extended": sum(bool(a["timer_resets"]) for a in wins),
-        "products": products[:60], "terms": terms, "trending": trend, "other_asks": other,
+        "products": products[:400], "terms": terms, "trending": trend, "other_asks": other,
         "kinds": [{"name": KIND_NAMES[k], "lines": v} for k, v in kinds.items() if v],
         "buy": buy[:10], "watch": watch[:10], "skip": skip[::-1][:10], "missing": missing[:10],
         "no_sale": len(no_sale), "at_start": len(at_start), "unclear": len(unclear), "costs": costs_out, "buyers": who,
         "avoid": sorted(avoid.items(), key=lambda a: -a[1]), "quality": quality(store, sids, data)}
+
+
+PAUSES = {"blank": "the picture was black", "frozen": "the picture was frozen", "unreadable": "no auction or viewer count could be read",
+          "lost": "the AirServer window or screen was gone, or the PC was locked", "covered": "something covered the phone",
+          "ended": "TikTok said the LIVE ended or was reconnecting", "resized": "the window changed size", "checking the feed": "checking the picture at the start",
+          "recalibrated": "the phone area was moved"}
 
 
 def check_rows(q):
@@ -290,6 +317,9 @@ def check_rows(q):
             ("Probable sales, not in any total", str(q["probable"])), ("No clear result", str(q["unresolved"])),
             ("Didn't sell", str(q["unsold"]))]
     rows += [(n, str(q[k])) for n, k in (("Giveaways", "giveaway"), ("Same sale read twice, left out", "duplicate"), ("Rejected by you", "invalid")) if q[k]]
+    for reason, secs, times, end in q["lost"]:
+        text = f"{secs / 60:.1f} minutes" + (f", {times} times" if times > 1 else "")
+        rows.append(("Not counted: " + PAUSES.get(reason, reason), text + (f". From minute {end / 60:.0f} until you pressed Stop" if end is not None else "")))
     if q["price_twice"][1]:
         rows.append(("Price read at least twice", part(q["price_twice"])))
     rows += [("Buyer name read", part(q["buyer"]) + (f", {q['buyer_doubt']} unsure" if q["buyer_doubt"] else "")),
@@ -297,6 +327,8 @@ def check_rows(q):
              ("Product named", part(q["named"])), ("Lot number read", part(q["lot_number"]))]
     if q["skipped_numbers"]:
         rows.append(("Lot numbers skipped", f"{q['skipped_numbers']}. The seller may have skipped them, or LiveScan missed them"))
+    if q["merged_frames"]:
+        rows.append(("In-between bids not read because the PC was busy (the newest one was read instead)", str(q["merged_frames"])))
     if q["missed_frames"]:
         rows.append(("Pictures skipped because the PC was busy", str(q["missed_frames"])))
     if q["phone_width"] and q["phone_width"] < 400:
@@ -312,15 +344,18 @@ def check_rows(q):
     return rows
 
 
-def page(store, s):
+def page(store, s, lots=(), extra=None):
     """One self-contained file with pictures inside, safe to send or print."""
     e = html.escape
 
     def pic(p):
         f = store.img / p if p else None
-        if not f or not f.exists():
+        img = cv2.imread(str(f)) if f and f.exists() else None
+        if img is None:
             return ""
-        return f'<img alt="" src="data:image/jpeg;base64,{base64.b64encode(f.read_bytes()).decode()}">'
+        k = (300 if len(lots) <= 300 else 200) / max(img.shape[:2])                              # small enough to send, big enough to read a box
+        img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
+        return f'<img alt="" src="data:image/jpeg;base64,{base64.b64encode(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1]).decode()}">'
 
     def rows(items):
         return "".join(f"<li>{pic(r['photo'])}<div><b>{e(r['title'])}</b><br>{e(r['why'])}"
@@ -365,6 +400,13 @@ def page(store, s):
         out.append(f"<h2>Most you could pay per item</h2><p>With your numbers: {c['fee']:g}% fee, ${c['other']:g} other costs, "
                    f"${c['ship']:g} postage you pay, ${c['target']:g} target. At the middle price {m(s['median'])}: <b>{m(c['median'])}</b>. "
                    f"At the lower price {m(c['p25_price'])}: <b>{m(c['p25'])}</b>.</p>")
+    if lots:
+        out.append("<h2>Every lot</h2><table><tr><th><th>Lot<th>Result<th>Price<th>Name on the box<th>Buyer<th>Notes</tr>" + "".join(
+            f"<tr><td>{pic(a['photo'])}<td>{e(a['lot'] or '?')}<td>{e(a['outcome'].replace('_', ' '))}<td>{m(a['final_price'] if a['final_price'] is not None else a['win_price'])}"
+            f"<td>{e(a['label'] or a['printed'])}{'' if a['label'] or a['sure'] or not a['printed'] else ' (check)'}<td>{e(a['winner_tag'] or '')}"
+            f"<td>{e('; '.join([*a['flags'], *(['heard: ' + a['heard']] if a['heard'] else [])]))}</tr>" for a in lots) + "</table>")
+    if extra is not None:                                         # the same numbers for a program to read
+        out.append('<script type="application/json" id="data">' + json.dumps(extra, ensure_ascii=False).replace("<", "\\u003c") + "</script>")
     return ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>{e(s['title'])}</title><style>body{{font:16px/1.5 Segoe UI,system-ui,sans-serif;max-width:860px;margin:auto;"
             "padding:20px;color:#16202c}}h1{{font-size:24px}}h2{{font-size:19px;margin-top:30px}}h3{{font-size:16px}}img{{width:84px;"

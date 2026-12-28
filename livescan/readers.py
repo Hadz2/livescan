@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from . import words
+from . import catalog, words
 
 MIN_CONF = 0.80
 KEYWORDS = ["coconut oil", "pink boba", "boba", "crunchy", "powdered taba", "taba", "jumbo", "frying oil",
@@ -274,7 +274,7 @@ ASKS = re.compile(r"^(is|are|was|were|what|whats|which|how|does|who|whos|where|w
 LIKES = re.compile(r"\b(love|loved|fav|favorite|favourite|obsessed|cute|best|amazing|so good)\b")
 SPAM = re.compile(r"follow(me|back|for|4)|f4f|checkmy|mypage|mylive|joinmy|subto|whatsapp|telegram|cashapp|dmme|http|www\.|\.com|notice me|noticeme|"
                   r"sayhi|shoutout|giftme|linkinbio", re.I)
-NOTICE = re.compile(r"followed(the)?host$|sharedthe(live|video)|sent(a)?gift|^sent\w+x\d+$|likedthelive|isnowamoderator|welcometotiktok|"
+NOTICE = re.compile(r"followed(the)?(live)?(host|creator)|^\w{2,30}joined$|sent(rose|heart|finger|tiktok)|sharedthe(live|video)|sent(a)?gift|^sent\w+x\d+$|likedthelive|isnowamoderator|welcometotiktok|"
                     r"addedtocart|(just)?purchased$|becamea|isshopping|viewingproducts", re.I)
 
 
@@ -285,7 +285,9 @@ def chat_meaning(text, parts, keywords):
         return "notice", [], []
     if SPAM.search(flat):
         return "spam", [], []
-    hits, asked = words.hits(parts, keywords), "?" in text
+    # The user's own words, plus perfume and beauty names, which are read however they are spelled.
+    names = {k: catalog.CHAT.get(k, k) for k in words.hits(parts, dict.fromkeys([*catalog.CHAT, *keywords]))}
+    hits, asked = list(names), "?" in text
     clean = FINE.sub(lambda m: " ".join("_" for _ in m[0].split()), said).split()
     bad = []
     for k in hits:
@@ -303,7 +305,8 @@ def chat_meaning(text, parts, keywords):
         after = clean[n + 1:n + 6]
         if any(w in NOT for w in near) or {"tired", "gross", "ugly", "boring", "nasty", "ew"} & set(after):
             bad.append(k)
-    want = [k for k in hits if k not in bad]
+    want = list(dict.fromkeys(names[k] for k in hits if k not in bad))
+    bad = list(dict.fromkeys(names[k] for k in bad))
     if re.search(r"\bor (not|no|non)\b", said):                # "crunchy or not crunchy?"
         return "question", [], []
     if ELSE.search(said) and (bad or not hits) and re.search(r"\b(not|non|without|besides|except|than|instead|alternatives?|less)\b", said):

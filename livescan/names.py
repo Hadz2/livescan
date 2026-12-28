@@ -7,7 +7,7 @@ import re
 from collections import Counter, defaultdict
 from difflib import SequenceMatcher
 
-from . import words
+from . import catalog, words
 
 THINGS = set("""squishy squishies ball balls cube cubes bun buns dumpling dumplings cat cats dog bear bears bunny rabbit duck
 ducky ducks pig frog cow capybara panda unicorn dino dinosaur shark whale axolotl penguin chick cake cupcake donut doughnut
@@ -119,7 +119,7 @@ def printed(looks):
     """looks: {seq: [[[text, conf, x, y], ...] per photo]}. Text that stays put from lot to lot is a sign, not the item."""
     clean = {}
     for seq, shots in looks.items():
-        clean[seq] = [[(re.sub(r"[^A-Za-z0-9 ]", "", t).strip(), c, x, y) for t, c, x, y in shot] for shot in shots]
+        clean[seq] = [[(re.sub(r"[^A-Za-z0-9 ]", "", t).strip(), c, x, y) for t, c, x, y, *_ in shot if not catalog.PLAIN.search(catalog.key(t))] for shot in shots]
     fixed = defaultdict(set)
     flat = [(seq, t.lower(), x, y) for seq, shots in clean.items() for shot in shots for t, c, x, y in shot]
 
@@ -157,6 +157,13 @@ def printed(looks):
     return out
 
 
+def _brand(texts):
+    """A perfume or beauty name the host says at least twice around a lot."""
+    n = Counter(catalog.CHAT[h] for t in texts for h in words.hits(words.split(t), catalog.CHAT))
+    n.pop("Men's scents", None)
+    return next((k for k, v in n.most_common(1) if v > 1), "")
+
+
 def suggest(store, sid):
     """{seq: {"heard", "printed", "said"}} for one scan. Worked out again only when something new was saved."""
     s = store.q("SELECT (SELECT COALESCE(MAX(id),0) FROM speech WHERE session_id=?) a,(SELECT COUNT(*) FROM looks WHERE "
@@ -166,10 +173,15 @@ def suggest(store, sid):
         return _cache[key][1]
     lots = store.q("SELECT seq,first_offset,last_offset,end_offset FROM auctions WHERE session_id=?", (sid,))
     names, said = heard(lots, store.q("SELECT start,end,text FROM speech WHERE session_id=? ORDER BY start", (sid,)))
-    marks = printed({r["seq"]: json.loads(r["text"]) for r in store.q(
-        "SELECT seq,text FROM looks WHERE session_id=? AND text IS NOT NULL", (sid,))})
-    out = {a["seq"]: {"heard": names.get(a["seq"], ""), "printed": marks.get(a["seq"], ""), "said": said.get(a["seq"], [])}
-           for a in lots}
+    looks = {r["seq"]: json.loads(r["text"]) for r in store.q(
+        "SELECT seq,text FROM looks WHERE session_id=? AND text IS NOT NULL", (sid,))}
+    marks = printed(looks)
+    box = catalog.settle({q: catalog.name(shots) for q, shots in looks.items()})
+    out = {}
+    for a in lots:
+        q, b = a["seq"], box.get(a["seq"])
+        out[q] = {"heard": names.get(q) or _brand(said.get(q, [])), "printed": catalog.full(b) if b else marks.get(q, ""),
+                  "sure": bool(b and b["sure"]), "said": said.get(q, [])}
     _cache[key] = (stamp, out)
     return out
 
@@ -185,5 +197,6 @@ def agree(members):
         top = max(n, key=lambda k: (sum(v for o, v in n.items() if _alike(k, o) > .7), n[k], len(k)))
         votes = sum(v for o, v in n.items() if _alike(top, o) > .7)
         if votes * 2 >= len(got):                             # no name if the lots disagree
-            out.append({"name": top.capitalize(), "how": how, "lots": votes})
+            top = max((g for g in got if g.lower() == top), key=lambda g: sum(c.isupper() for c in g))
+            out.append({"name": top[0].upper() + top[1:], "how": how, "lots": votes})
     return out

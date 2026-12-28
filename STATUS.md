@@ -3,6 +3,17 @@
 **0.2.0.** Milestone 1 runs on the Windows laptop. First real LIVE (Monitor 1, about 2 minutes): 3 confirmed wins and 1
 "needs review", and all 4 prices match their saved banners. Whether any win was missed is not known: no tally was kept.
 
+**0.11.0** is for perfume and beauty sellers, after the first long real scan (110 minutes, 225 sales, no names, 72 minutes not counted).
+- `catalog.py` is a list of brands and products. Boxes are matched to it even with misread letters. On 71 pictures from that scan
+  (one picture per lot, which were also used to write the rules, so expect less on a new seller) 60 lots gave 46 with a name.
+  Unsure names show "(check)". Clear ones group lots by themselves, and a typed name always wins.
+- Chat uses the same list plus the user's own words. "followed the LIVE creator" is no longer chat. Saved chat is sorted again once.
+- `photos.read_text` reads all boxes first, and lookalike matching comes after. Old scans are studied again once.
+- A slow PC now replaces waiting bids with the newest one (`merged_frames`). Banners always stay queued.
+- Scan check and the summary list why minutes weren't counted. The cause of the 72 minutes is not known yet.
+- `reports.pack` makes Save for Claude one HTML file: summary, every lot, small pictures, and the data in `<script id="data">`.
+  Buyers are codes. Not yet used by the user on Windows.
+
 **0.10.1** lets Save for Claude work before the photos are studied (`reports.ready`).
 
 **0.10.0** is Phase A: accuracy and long-scan safety. Phases B to E are not approved yet, so don't start them.

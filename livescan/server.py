@@ -16,7 +16,7 @@ from .pipeline import jpg
 from .runner import Session
 from .store import CHICAGO, Store, local
 from .ears import Ears
-from .reports import Reports, pack, ready
+from .reports import Reports, pack
 
 log = logging.getLogger("livescan")
 STATIC = Path(__file__).parent / "static"
@@ -279,7 +279,7 @@ class App:
                 "gaps": st.q("SELECT start,end,reason FROM gaps WHERE session_id=? ORDER BY id", (sid or 0,)),
                 "requests": st.q("SELECT offset,last_offset,text,keywords FROM requests WHERE session_id=? AND kind IN ('request','restock','alternative') "
                                  "ORDER BY id DESC LIMIT 100", (sid or 0,)),
-                "hints": {str(k): v["printed"] or v["heard"] for k, v in names.suggest(st, sid).items() if v["printed"] or v["heard"]} if sid else {},
+                "hints": {str(k): (v["printed"] or v["heard"]) + ("" if v["sure"] else "?") for k, v in names.suggest(st, sid).items() if v["printed"] or v["heard"]} if sid else {},
                 "best": {str(r["seq"]): r["source"] for r in st.q(
                     "SELECT seq,best source FROM photos WHERE session_id=? AND best IS NOT NULL", (sid or 0,))}}
 
@@ -341,11 +341,8 @@ def make_server(app):
                 if u.path == "/api/compare":
                     return self.send(200, app.compare(q))
                 if u.path == "/api/bundle":
-                    sid = int(q["sid"])
-                    folder = app.data / "reports" / f"scan-{sid}"
-                    ready(app.store, sid, folder)
-                    return self.send(200, pack(app.store, sid, folder), "application/zip",
-                                     [("Content-Disposition", f'attachment; filename="scan-{sid}-for-claude.zip"')])
+                    name, page = pack(app.store, int(q["sid"]), app.reports.all)
+                    return self.send(200, page, "text/html; charset=utf-8", [("Content-Disposition", f'attachment; filename="{name}"')])
                 if u.path == "/api/summary.html":
                     store, s = app.summary(q)
                     return self.send(200, summary.page(store, s), "text/html; charset=utf-8",

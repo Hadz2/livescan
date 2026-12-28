@@ -18,7 +18,7 @@ spare copy is saved as `data/before-update.db`. From 0.3 or older, unzip over th
 ## The summary
 
 After you press Stop, **Summary** shows what sold best, what didn't do as well, what people asked for and what may be
-worth buying. **Save summary** makes one file you can share. Choose **All my scans together** to combine LIVEs.
+worth buying. **Save for Claude** makes one file with everything in it. Choose **All my scans together** to combine LIVEs.
 
 - Lots that look alike are grouped by photo. Check them, and type a name once to name the whole box.
 - Names also link products to chat requests, so "Coconut oil bottle" matches "coconut oil pls".

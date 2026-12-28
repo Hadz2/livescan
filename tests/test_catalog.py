@@ -1,0 +1,54 @@
+"""Names read off perfume boxes. The rows are what the text reader really returned for boxes in a real LIVE."""
+import pytest
+
+from livescan import catalog, summary
+from livescan.readers import KEYWORDS, chat_meaning
+from livescan import words
+
+row = lambda t, y=.5, h=.05, x=.5, c=.95: [t, c, x, y, h]
+
+
+@pytest.mark.parametrize("rows,name", [
+    ([row("Holiday", .04, .11), row("SORRENTO", .12), row("GRANNY SMITE ABeLE"), row("CEDARWOOD"), row("DOICE.CABBANA", .6)], "Dolce & Gabbana Light Blue"),
+    ([row("Y BURBERRY BUR", .3), row("URBERRY BURBE", .35), row("BURBERRY", .5, .06), row("HER", .55), row("EAU DE TOILETTE", .6)], "Burberry Her EDT"),
+    ([row("GUCCI", .4, .07), row("FLORA", .45, .06), row("GOKGIOUS GAROINIA", .5, .02), row("EAU DEPARFUM", .8), row("e30ml", .85)], "Gucci Flora Gorgeous Gardenia EDP 30 ml"),
+    ([row("VALENTINO", .4), row("DONNA", .45), row("BORN IN ROMA", .85)], "Valentino Donna Born in Roma"),
+    ([row("VALENTINO", .4), row("UOMO", .45), row("BORN IN ROMA", .85)], "Valentino Uomo Born in Roma"),
+    ([row("DAISY LOVE", .5), row("MARC JACOBS", .55), row("EAU SO SWEET", .6)], "Marc Jacobs Daisy Love Eau So Sweet"),
+    ([row("VERSACE", .5, .08), row("DYLAN TURQUOISE", .57, .04), row("pour femme", .62)], "Versace Dylan Turquoise"),
+    ([row("Haul", .09, .08), row("MILLION", .3, .06), row("rabanne", .76, .11)], "Rabanne"),                     # which one isn't readable
+])
+def test_real_boxes(rows, name):
+    n = catalog.name([rows])
+    assert catalog.full(n) == name and n["sure"] == (name != "Rabanne")
+
+
+def test_squishies_and_junk_are_not_perfume():
+    for rows in ([row("Slushie"), row("Squishy")], [row("Holiday"), row("Haul")], [row("Free shipping"), row("Get coupon")], []):
+        assert catalog.name([rows]) is None
+
+
+def test_a_run_of_lots_shares_what_most_of_them_showed():
+    n = lambda name, kind="", size="": {"name": name, "kind": kind, "size": size, "sure": True}
+    got = catalog.settle({1: n("Burberry Her", "EDT", "50 ml"), 2: n("Burberry Her", "EDT"), 3: None, 4: n("Burberry Her", "", "50 ml"),
+                          5: n("Prada Paradoxe"), 6: None, 30: n("Burberry Her", "EDP"), 31: n("Burberry Her")})
+    assert [catalog.full(got[k]) for k in (1, 2, 3, 4)] == ["Burberry Her EDT 50 ml"] * 4 and not got[3]["sure"]
+    assert got[6] is None and catalog.full(got[31]) == "Burberry Her EDP"           # not mixed up with the cheaper one
+
+
+@pytest.mark.parametrize("text,kind,want", [
+    ("Miumiuplz", "request", ["Miu Miu"]), ("Mywayedppls", "request", ["Giorgio Armani My Way"]), ("Gucci florayellowbottleplz", "request", ["Gucci Flora"]),
+    ("CH jasmine absolute full size?", "request", ["Carolina Herrera Good Girl Jasmine Absolute"]), ("cosmic kylie jenner", "request", ["Kylie Jenner Cosmic"]),
+    ("Doyouhaveparfumsdemarly", "request", ["Parfums de Marly"]), ("Mens", "request", ["Men's scents"]), ("Erosplease", "request", ["Versace Eros"]),
+    ("JavonJulianfollowedtheLIVEcreator", "notice", []), ("no more burberry", "unwanted", []), 
+    ("hi everyone", "chat", []), ("jumbo pls", "request", ["jumbo"])])
+def test_perfume_in_chat(text, kind, want):
+    got = chat_meaning(text, words.split(text), KEYWORDS)
+    assert got[:2] == (kind, want), got
+
+
+def test_box_names_group_lots_but_a_typed_name_wins():
+    a = lambda label="", printed="", sure=False: {"label": label, "printed": printed, "sure": sure, "vec": None}
+    g = summary.group([a(printed="Burberry Her EDT", sure=True), a(printed="Burberry Her EDT", sure=True), a(label="my own name", printed="Burberry Her EDT", sure=True),
+                       a(printed="Prada", sure=False), a()])
+    assert [(x["name"], len(x["idx"]), x["auto"]) for x in g] == [("Burberry Her EDT", 2, True), ("my own name", 1, False), ("", 1, False), ("", 1, False)]

@@ -80,7 +80,7 @@ class Pipeline:
         self.views = deque(maxlen=45)      # sharpest [second, sharpness, picture] of each recent second
         self.recent_chat = deque(maxlen=60)
         self.latest = {"viewers": None, "buyers": None, "card": Card()}
-        self.stats = {"captured": 0, "card_reads": 0, "missed": 0, "lag": 0.0, "ocr_ms": 0.0}
+        self.stats = {"captured": 0, "card_reads": 0, "missed": 0, "merged": 0, "worst": 0.0, "lag": 0.0, "ocr_ms": 0.0}
         self.times = deque(maxlen=60)
         store.gap(session_id, 0.0, "checking the feed")
         self.banner_looks = 0
@@ -169,6 +169,9 @@ class Pipeline:
         banner = card_look(card) == "banner_like"
         self.banner_looks = self.banner_looks + 1 if banner else 0
         product = None if banner else layout.region(canon, self.regions, "product").copy()
+        if not banner and len(self.cards) > 3 and not self.cards[-1]["banner"]:
+            self.cards.pop()              # a slow PC reads the newest bid instead of falling behind on every one. Banners always stay
+            self.stats["merged"] += 1
         if len(self.cards) >= MAX_CARD_JOBS:
             # Never drop a possible winner banner while an ordinary bid frame can go instead.
             victim = next((j for j in self.cards if not j["banner"]), None)
@@ -207,6 +210,7 @@ class Pipeline:
                 self.stats["card_reads"] += 1
                 self.stats["ocr_ms"] = 0.8 * (self.stats["ocr_ms"] or ms) + 0.2 * ms
                 self.stats["lag"] = max(0.0, self.t - data["t"])
+                self.stats["worst"] = max(self.stats["worst"], self.stats["lag"])
         return True
 
     def drain(self):
@@ -429,7 +433,8 @@ class Pipeline:
         with self.lock:
             self.held.clear()
             self.machine.finish(self.t)
-            self.store.reading(self.sid, self.t, "missed_frames", self.stats["missed"], f"{self.stats['card_reads']} card reads")
+            self.store.reading(self.sid, self.t, "missed_frames", self.stats["missed"], f"{self.stats['card_reads']} card reads, at most {self.stats['worst']:.1f}s behind")
+            self.store.reading(self.sid, self.t, "merged_frames", self.stats["merged"], "older bid pictures replaced by a newer one")
             if self.box:
                 self.store.reading(self.sid, self.t, "phone_width", self.box[2])
 
