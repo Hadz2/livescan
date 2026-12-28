@@ -3,6 +3,8 @@
 **0.2.0.** Milestone 1 runs on the Windows laptop. First real LIVE (Monitor 1, about 2 minutes): 3 confirmed wins and 1
 "needs review", and all 4 prices match their saved banners. Whether any win was missed is not known: no tally was kept.
 
+- **0.13.0**: reads an upright iPad (`IPAD` in `layout.py`), told apart by the shape of the box. Places come from 3 real screenshots of one 1640x2360
+  iPad, read right down to a 780 px tall window. Other iPad sizes, sideways iPads, and a real iPad scan through AirServer are not tested.
 - **0.12.0**: optional naming by Claude (`claude.py`), off until the user pastes their own key on Settings. After a scan it sends one cropped picture
   per product that has no sure name, cheapest model first and a better one only when unsure, under a monthly limit. Print read off the box and typed
   names always win. Tested with the real library against a pretend server. Real answers, their accuracy and the real bill are not tested yet.

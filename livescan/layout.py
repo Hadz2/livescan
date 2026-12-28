@@ -1,7 +1,8 @@
 """Find the phone inside a frame and map named regions on it.
 
 Every crop is normalised to a 707x1536 canvas (iPhone 19.5:9), so all later
-code works in one coordinate system whatever the size on the desktop.
+code works in one coordinate system whatever the size on the desktop. An upright
+iPad has its own places for everything, and a canvas that makes its text as big.
 """
 import cv2
 import numpy as np
@@ -22,12 +23,62 @@ REGIONS = {
     "shipping": (0.045, 0.853, 0.40, 0.873),
     "winner": (0.215, 0.838, 0.89, 0.890),
 }
+IPAD_W, IPAD_H = 1326, 1908
+IPAD_ASPECT = 1640 / 2360
+IPAD = {
+    "phone": (0, 0, 1, 1),
+    "product": (0.10, 0.14, 0.90, 0.925),   # the video, between the black sides, down to the typing bar
+    "comments": (0.028, 0.725, 0.62, 0.8355),
+    "viewers": (0.879, 0.031, 0.931, 0.054),
+    "buyers": (0.028, 0.725, 0.50, 0.76),
+    "card": (0.0295, 0.8375, 0.595, 0.925),
+    "timer": (0.040, 0.843, 0.099, 0.861),
+    "price": (0.100, 0.843, 0.56, 0.861),
+    "shipping": (0.040, 0.877, 0.32, 0.890),
+    "winner": (0.133, 0.862, 0.56, 0.902),
+}
+IPAD_TEXT = (0.0, 0.715, 0.62, 0.93)        # where TikTok draws chat and the auction card over the video
 OLD_PRODUCT = [0.0, 0.20, 1.0, 0.63]       # the default up to 0.9.1, saved with older calibrations
 EDITABLE = ("product", "comments", "viewers", "card")
 
 
-def merged_regions(custom=None):
-    out = dict(REGIONS)
+def is_ipad(box):
+    return box is not None and box[2] / box[3] > 0.58
+
+
+def canvas(box):
+    return (IPAD_W, IPAD_H) if is_ipad(box) else (W, H)
+
+
+def regions_for(box):
+    return IPAD if is_ipad(box) else REGIONS
+
+
+def text_width(box):
+    """How wide an iPhone with the same size of text would be on this screen."""
+    return 0 if box is None else round(box[2] * W / IPAD_W) if is_ipad(box) else box[2]
+
+
+def hide_text(img, regions, box, part="product"):
+    """Smear the chat and the auction card in an iPad picture, because there they lie over the item. Changes img."""
+    if not is_ipad(box):
+        return img
+    h, w = img.shape[:2]
+    a, b, c, d = regions[part]
+    x0, x1 = (min(w, max(0, round((v - a) / (c - a) * w))) for v in (IPAD_TEXT[0], IPAD_TEXT[2]))
+    y0, y1 = (min(h, max(0, round((v - b) / (d - b) * h))) for v in (IPAD_TEXT[1], IPAD_TEXT[3]))
+    if x1 - x0 > 2 and y1 - y0 > 2:
+        img[y0:y1, x0:x1] = cv2.GaussianBlur(img[y0:y1, x0:x1], (0, 0), max(2.5, .009 * w / (c - a)))
+    return img
+
+
+def without_text(img, path):
+    """A saved picture without the chat, if it came from an iPad."""
+    return hide_text(img.copy(), IPAD, (0, 0, IPAD_W, IPAD_H)) if "-ipad" in str(path) else img
+
+
+def merged_regions(custom=None, box=None):
+    out = dict(regions_for(box))
     for k, v in (custom or {}).items():
         if k == "product" and np.allclose(v, OLD_PRODUCT, atol=.002):
             continue
@@ -38,21 +89,23 @@ def merged_regions(custom=None):
 
 def normalise(frame, box):
     """Crop box (x, y, w, h) and resize to the canonical phone. Off-frame areas are black."""
+    cw, ch = canvas(box)
     x, y, w, h = (int(round(v)) for v in box)
     fh, fw = frame.shape[:2]
     x0, y0, x1, y1 = max(0, x), max(0, y), min(fw, x + w), min(fh, y + h)
     if x1 - x0 < 20 or y1 - y0 < 20:
-        return np.zeros((H, W, 3), np.uint8)
+        return np.zeros((ch, cw, 3), np.uint8)
     crop = frame[y0:y1, x0:x1]
     if (x0, y0, x1, y1) != (x, y, x + w, y + h):
         crop = cv2.copyMakeBorder(crop, y0 - y, y + h - y1, x0 - x, x + w - x1, cv2.BORDER_CONSTANT)
-    if crop.shape[:2] == (H, W):
+    if crop.shape[:2] == (ch, cw):
         return crop.copy()
-    return cv2.resize(crop, (W, H), interpolation=cv2.INTER_AREA if w > W else cv2.INTER_CUBIC)
+    return cv2.resize(crop, (cw, ch), interpolation=cv2.INTER_AREA if w > cw else cv2.INTER_CUBIC)
 
 
 def region(canon, regions, name):
     a, b, c, d = regions[name]
+    H, W = canon.shape[:2]
     return canon[int(round(b * H)):int(round(d * H)), int(round(a * W)):int(round(c * W))]
 
 
@@ -90,12 +143,16 @@ def candidates(frame):
         x, y, w, h = cv2.boundingRect(cnt)
         if w > 130 and 3.3 < w / h < 4.8 and cv2.contourArea(cnt) > 0.6 * w * h:
             cards.append((x, y, w, h))
+    ia, ib, ic, _ = IPAD["card"]
     for x, y, w, h in sorted(cards, key=lambda r: -r[2] * r[3])[:8]:
-        pw = w / (c - a)
-        ph = pw / ASPECT
-        add(x - a * pw, y - b * ph, pw, ph)
+        pw, iw = w / (c - a), w / (ic - ia)
+        both = [(x - a * pw, y - b * pw / ASPECT, pw, pw / ASPECT), (x - ia * iw, y - ib * iw / IPAD_ASPECT, iw, iw / IPAD_ASPECT)]
+        for box in both[::-1] if w / h > 4.24 else both:          # the iPad's card is a little flatter
+            add(*box)
     # 2. A frame that already is the phone.
     if abs(fw / fh - ASPECT) < 0.015:
+        add(0, 0, fw, fh)
+    if abs(fw / fh - IPAD_ASPECT) < 0.015:
         add(0, 0, fw, fh)
     # 3. A lit portrait area between dark bars.
     lit = frame.max(axis=2) > 24

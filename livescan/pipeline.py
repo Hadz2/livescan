@@ -64,7 +64,7 @@ class Pipeline:
         self.health = Health(check_frozen=live)
         self.machine = Machine(self._auction_changed)
         self.manual = box is not None
-        self.box, self.regions = box, layout.merged_regions(regions)
+        self.box, self.regions = box, layout.merged_regions(regions, box)
         self.custom = dict(regions or {})
         self.size = None
         self.frame = self.canon = None
@@ -149,12 +149,15 @@ class Pipeline:
         if x1 - x0 < 60 or y1 - y0 < 60:
             return
         img = frame[y0:y1, x0:x1]
-        sharp, sec = sharpness(img), int(t)
+        ipad, sharp, sec = layout.is_ipad(self.box), sharpness(img), int(t)
+        # Saved pictures keep the chat, and what reads or sends them later knows where it is, unless the user moved the area.
+        moved = ipad and self.regions["product"] != layout.IPAD["product"]
+        keep = (lambda: layout.hide_text(img.copy(), self.regions, self.box)) if moved else img.copy
         if self.views and self.views[-1][0] == sec:
             if sharp > self.views[-1][1]:
-                self.views[-1][1:] = [sharp, img.copy()]
+                self.views[-1][1:] = [sharp, keep(), ipad]
         else:
-            self.views.append([sec, sharp, img.copy()])
+            self.views.append([sec, sharp, keep(), ipad])
 
     def _slot(self, name, img, t, every):
         """Low-priority work keeps only the newest frame."""
@@ -168,7 +171,7 @@ class Pipeline:
     def _queue_card(self, canon, card, t):
         banner = card_look(card) == "banner_like"
         self.banner_looks = self.banner_looks + 1 if banner else 0
-        product = None if banner else layout.region(canon, self.regions, "product").copy()
+        product = None if banner else layout.hide_text(layout.region(canon, self.regions, "product").copy(), self.regions, self.box)
         if not banner and len(self.cards) > 3 and not self.cards[-1]["banner"]:
             self.cards.pop()              # a slow PC reads the newest bid instead of falling behind on every one. Banners always stay
             self.stats["merged"] += 1
@@ -232,7 +235,7 @@ class Pipeline:
 
     def _do_viewers(self, slot):
         img, t, v = slot
-        r = read_viewers(self.ocr, img, self.box[2] if self.box else 0)
+        r = read_viewers(self.ocr, img, layout.text_width(self.box))
         with self.lock:
             if v != self.version:
                 return
@@ -251,7 +254,7 @@ class Pipeline:
 
     def _do_chat(self, slot):
         img, t, v = slot
-        bought, lines = read_chat(self.ocr, img, self.keywords, self.box[2] if self.box else 0)
+        bought, lines = read_chat(self.ocr, img, self.keywords, layout.text_width(self.box))
         with self.lock:
             if v != self.version:
                 return
@@ -271,10 +274,10 @@ class Pipeline:
         best, score = None, 0
         for box in layout.candidates(frame):
             canon = layout.normalise(frame, box)
-            got = 0
-            if read_viewers(self.ocr, layout.region(canon, layout.REGIONS, "viewers"), box[2]).status == "ok":
+            got, places = 0, layout.regions_for(box)
+            if read_viewers(self.ocr, layout.region(canon, places, "viewers"), layout.text_width(box)).status == "ok":
                 got += 1
-            if read_card(self.ocr, layout.region(canon, layout.REGIONS, "card")).kind in ("active", "win", "no_sale"):
+            if read_card(self.ocr, layout.region(canon, places, "card")).kind in ("active", "win", "no_sale"):
                 got += 1
             if got > score:
                 best, score = box, got
@@ -348,7 +351,7 @@ class Pipeline:
         """Save this lot's sharpest pictures, replacing a blurrier one once there are enough."""
         have = self.shots.get(a.seq, {})
         self.shots = {a.seq: have}
-        for sec, sharp, img in list(self.views):
+        for sec, sharp, img, ipad in list(self.views):
             if not a.first_t - .5 <= sec + .5 <= a.last_t + 1 or sharp <= have.get(sec, (0, 0))[0]:
                 continue
             if sec in have:
@@ -361,7 +364,7 @@ class Pipeline:
                     continue
                 slot = have.pop(worst)[1]
             have[sec] = (sharp, slot)
-            self.store.save_image(self.sid, a.seq, f"shot{slot}", jpg(img, quality=93))
+            self.store.save_image(self.sid, a.seq, f"shot{slot}" + ("-ipad" if ipad else ""), jpg(img, quality=93))
 
     def _chat(self, t, lines):
         for ln in lines:
@@ -391,7 +394,8 @@ class Pipeline:
         if row and not self._tried_saved:
             self._tried_saved = True
             self.custom = json.loads(row[0]["regions"])
-            self.set_box(tuple(json.loads(row[0]["box"])), manual=False)
+            self.box = tuple(json.loads(row[0]["box"]))
+            self.set_box(self.box, manual=False)
 
     def _save_calibration(self):
         self.store.x("INSERT OR REPLACE INTO calibrations VALUES(?,?,?,?,?)",
@@ -403,10 +407,13 @@ class Pipeline:
                 self.store.gap(self.sid, self.t, "recalibrated")
                 self.machine.interrupt(self.t, "recalibrated")
                 self.health.state = "validating"
+            other = self.box is not None and layout.is_ipad(self.box) != layout.is_ipad(box)
             self.box, self.manual = tuple(int(v) for v in box), manual
+            if other and regions is None:              # places set for a phone mean nothing on an iPad
+                self.custom = {}
             if regions is not None:
                 self.custom = regions
-            self.regions = layout.merged_regions(self.custom)
+            self.regions = layout.merged_regions(self.custom, self.box)
             self.version += 1
             self.cards.clear()
             self.held.clear()
@@ -436,7 +443,7 @@ class Pipeline:
             self.store.reading(self.sid, self.t, "missed_frames", self.stats["missed"], f"{self.stats['card_reads']} card reads, at most {self.stats['worst']:.1f}s behind")
             self.store.reading(self.sid, self.t, "merged_frames", self.stats["merged"], "older bid pictures replaced by a newer one")
             if self.box:
-                self.store.reading(self.sid, self.t, "phone_width", self.box[2])
+                self.store.reading(self.sid, self.t, "phone_width", layout.text_width(self.box))
 
     def fps(self):
         with self.lock:

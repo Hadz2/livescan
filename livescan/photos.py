@@ -14,7 +14,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import catalog
+from . import catalog, layout
 
 log = logging.getLogger("livescan")
 MODEL = Path(__file__).resolve().parent.parent / "models" / "photo-match.onnx"
@@ -234,7 +234,7 @@ def usual_spots(matcher, store, sid):
 def read_text(store, sid, seq, back, ocr):
     """Read the words on the two sharpest pictures of a lot, and a third if the name still isn't clear. Fast, and done first."""
     from .pipeline import sharpness
-    seen = [i for f in shots_of(store.img / str(sid), seq) if f.exists() and (i := cv2.imread(str(f))) is not None and min(i.shape[:2]) >= 60]
+    seen = [layout.without_text(i, f) for f in shots_of(store.img / str(sid), seq) if f.exists() and (i := cv2.imread(str(f))) is not None and min(i.shape[:2]) >= 60]
     text = []
     for img in sorted(seen, key=lambda i: -sharpness(i))[:3]:
         if len(text) == 2 and (n := catalog.name(text)) and n["sure"]:

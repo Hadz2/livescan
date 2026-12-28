@@ -70,7 +70,7 @@ scans made before 0.3 only has the lines that already looked like requests.
 
 ## The 60-second test
 
-1. iPhone: turn on Do Not Disturb, set Auto-Lock to Never, open a LIVE with an auction running, start mirroring.
+1. iPhone, or an iPad held upright: turn on Do Not Disturb, set Auto-Lock to Never, open a LIVE with an auction running, start mirroring.
 2. Put AirServer on the left half of the screen, as tall as possible.
 3. Double-click `run.bat`. Move the dashboard to the right half so it doesn't cover the phone.
 4. Source: choose the AirServer window. If it isn't listed, choose "Drag a rectangle on monitor 1".

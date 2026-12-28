@@ -208,7 +208,7 @@ def _read_banner(ocr, card, gray, h, w):
     out = Card(kind="unreadable")
     ink = gray < 185
     ink[:5] = ink[-5:] = False
-    ink[:, :int(w * 0.20)] = ink[:, int(w * 0.89):] = False
+    ink[:, :int(w * (0.183 if w > 4.24 * h else 0.20))] = ink[:, int(w * 0.89):] = False
     rows = [r for r in _runs(ink.sum(1) > 1, 3) if r[1] - r[0] >= 9][:4]
     crops = []
     for y0, y1 in rows:

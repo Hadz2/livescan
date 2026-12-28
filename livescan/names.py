@@ -241,5 +241,6 @@ def agree(members):
         votes = sum(v for o, v in n.items() if _alike(top, o) > .7)
         if votes * 2 >= len(got):                             # no name if the lots disagree
             top = max((g for g in got if g.lower() == top), key=lambda g: sum(c.isupper() for c in g))
-            out.append({"name": top[0].upper() + top[1:], "how": how, "lots": votes})
+            ai = how == "printed" and any(a.get("ai") and a[how] == top for a in members)
+            out.append({"name": top[0].upper() + top[1:], "how": "ai" if ai else how, "lots": votes})
     return out
