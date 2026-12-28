@@ -3,6 +3,8 @@
 **0.2.0.** Milestone 1 runs on the Windows laptop. First real LIVE (Monitor 1, about 2 minutes): 3 confirmed wins and 1
 "needs review", and all 4 prices match their saved banners. Whether any win was missed is not known: no tally was kept.
 
+**0.10.1** lets Save for Claude work before the photos are studied (`reports.ready`).
+
 **0.10.0** is Phase A: accuracy and long-scan safety. Phases B to E are not approved yet, so don't start them.
 - `auction.py`: a sale, its price, buyer and product are doubted separately (`doubts`, `verdict`). Price and name are voted on over
   several banner readings (`Auction.reads`). Records are never joined on price or name alone. The same banner must be unbroken, or

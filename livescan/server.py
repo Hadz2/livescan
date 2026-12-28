@@ -16,7 +16,7 @@ from .pipeline import jpg
 from .runner import Session
 from .store import CHICAGO, Store, local
 from .ears import Ears
-from .reports import Reports, pack
+from .reports import Reports, pack, ready
 
 log = logging.getLogger("livescan")
 STATIC = Path(__file__).parent / "static"
@@ -343,8 +343,7 @@ def make_server(app):
                 if u.path == "/api/bundle":
                     sid = int(q["sid"])
                     folder = app.data / "reports" / f"scan-{sid}"
-                    if not (folder / "summary.json").exists():
-                        raise ValueError("The report isn't ready yet. Stop the scan and give it a few minutes.")
+                    ready(app.store, sid, folder)
                     return self.send(200, pack(app.store, sid, folder), "application/zip",
                                      [("Content-Disposition", f'attachment; filename="scan-{sid}-for-claude.zip"')])
                 if u.path == "/api/summary.html":

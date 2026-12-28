@@ -30,6 +30,18 @@ def write(store, sid, folder, stamp):
     (folder / "summary.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")   # last: marks it done
 
 
+def ready(store, sid, folder):
+    """Make the report now if the photos are still being studied. Its stamp makes the full one replace it later."""
+    if (folder / "summary.json").exists():
+        return
+    s = store.q("SELECT ended_utc FROM sessions WHERE id=? AND mode!='import'", (sid,))
+    if not s:
+        raise ValueError("That scan doesn't exist.")
+    if not s[0]["ended_utc"]:
+        raise ValueError("This scan is still running. Press Stop first.")
+    write(store, sid, folder, "early, photos not finished")
+
+
 def pack(store, sid, folder):
     """One zip to drop into a Claude chat: the report plus pages of lot pictures. Buyers are codes."""
     import cv2
